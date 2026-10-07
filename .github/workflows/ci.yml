@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+      - name: Test with the supported dependency floors
+        if: matrix.python == '3.11'
+        run: |
+          python scripts/runtime-floors.py > "$RUNNER_TEMP/runtime-floors.txt"
+          python -m pip install -c "$RUNNER_TEMP/runtime-floors.txt" '.[dev]'
+      - name: Test with the locked runtime
+        if: matrix.python != '3.11'
+        run: |
+          python -m pip install --require-hashes -r requirements/runtime.txt
+          python -m pip freeze > "$RUNNER_TEMP/runtime-constraints.txt"
+          python -m pip install -c "$RUNNER_TEMP/runtime-constraints.txt" '.[dev]'
+      - run: python -m pip check
+      - run: python -m pytest
+      - run: python -m ruff check .
+      - run: python -m mypy
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python -m pip install --require-hashes -r requirements/build.txt
+      - name: Audit locked runtime dependencies and write the SBOM
+        run: pip-audit --strict --no-deps -r requirements/runtime.txt -f cyclonedx-json -o runtime.cdx.json
+      - run: pip-audit --strict --no-deps -r requirements/build.txt
+      - name: Audit minimum runtime dependencies
+        run: |
+          python scripts/runtime-floors.py > "$RUNNER_TEMP/runtime-floors.txt"
+          pip-audit --strict -r "$RUNNER_TEMP/runtime-floors.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: runtime-sbom
+          path: runtime.cdx.json
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git ffmpeg python-psutil python-pydantic python-rich \
+            python-typer python-yaml python-build python-installer python-setuptools python-wheel
+          useradd -m clipforge-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and install the Arch package
+        run: |
+          chown -R clipforge-build "$GITHUB_WORKSPACE"
+          runuser -u clipforge-build -- bash scripts/build-arch-package.sh dist
+          pacman -U --noconfirm dist/personal-clipforge-*-any.pkg.tar.zst
+          pacman -Q ffmpeg libvpx opus > dist/arch-media-packages.txt
+      - name: Smoke-test the installed CLI
+        run: |
+          work=$(mktemp -d)
+          chown clipforge-build "$work"
+          runuser -u clipforge-build -- bash -e -c '
+            cd "$1"
+            export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data" XDG_STATE_HOME="$PWD/state"
+            clipforge --version
+            ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=duration=2:size=160x120 \
+              -f lavfi -i sine=duration=2 -c:v libx264 -c:a aac input.mp4
+            clipforge split input.mp4 --output clips --duration 2 --profile fast --quality-metric none --no-dashboard
+            clipforge verify input.mp4 --output clips --deep
+          ' bash "$work"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-package
+          path: dist/*
+          if-no-files-found: error
