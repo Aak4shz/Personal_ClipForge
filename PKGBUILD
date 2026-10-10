@@ -10,12 +10,12 @@ license=('GPL-3.0-only')
 conflicts=('clipforge')
 depends=(
     'ffmpeg'
-    'python'
-    'python-psutil'
-    'python-pydantic'
-    'python-rich'
-    'python-typer'
-    'python-yaml'
+    'python>=3.11'
+    'python-psutil>=7.2.2'
+    'python-pydantic>=2.14.2'
+    'python-rich>=15.0.0'
+    'python-typer>=0.29.1'
+    'python-yaml>=6.0.3'
 )
 makedepends=(
     'python-build'
@@ -32,6 +32,12 @@ sha256sums=('41c8737006bc4b53fa4c338334132f5d0956e9b74e8871e5849c3b94be49d0ba')
 build() {
     cd "Personal_ClipForge-$pkgver"
     python -m build --wheel --no-isolation
+}
+
+check() {
+    cd "Personal_ClipForge-$pkgver"
+    local _wheel=(dist/*.whl)
+    PYTHONPATH="$PWD/${_wheel[0]}" python -c 'from clipforge.cli.main import run; run()' --version
 }
 
 package() {
