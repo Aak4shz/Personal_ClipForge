@@ -263,7 +263,10 @@ Output directory containing the job or \fIreport.json\fR.
 Explicit database job ID.
 .TP
 .BR \-e ", " \-\-export " " \fIPATH\fR
-Write the JSON report to this file path.
+Write the JSON report, atomically replacing any existing destination.
+.TP
+.B \-\-redact
+Omit local paths, recovery commands, and diagnostic text for sharing.
 .TP
 .B \-\-json
 Print the report as JSON.
