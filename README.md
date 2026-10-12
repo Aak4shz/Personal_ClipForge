@@ -63,7 +63,7 @@ All clips stay at or under 4 MiB. Batch mode puts each video's clips in its own 
 
 ## Installation
 
-System requirement: `ffmpeg` (with `ffprobe`, `libvpx-vp9`, and `libopus`). Verify your host stack anytime with `clipforge doctor`.
+Use your distribution's patched FFmpeg with FFprobe, the `libvpx-vp9` and `libopus` encoders, and the standard scale, trim, and audio resampling filters. FFmpeg 7.1.6 is the audited baseline. CI also exercises the FFmpeg shipped by Ubuntu 24.04 and current Arch. `libvmaf` and VAAPI are optional. Check the available encoders, filters, and timestamp-sync support with `clipforge doctor`.
 
 ### pipx (any Linux with Python 3.11+)
 
@@ -71,15 +71,15 @@ System requirement: `ffmpeg` (with `ffprobe`, `libvpx-vp9`, and `libopus`). Veri
 pipx install .
 ```
 
-Or directly from a local git clone:
+Or install the stable source tag directly:
 
 ```bash
-pipx install git+https://github.com/Aak4shz/Personal_ClipForge.git
+pipx install 'git+https://github.com/Aak4shz/Personal_ClipForge.git@v1.0.0'
 ```
 
 ### Arch Linux (PKGBUILD)
 
-From the checkout, copy the recipe into a separate build directory.
+Build a fresh package on Arch. From the checkout, copy the stable recipe into a separate build directory.
 
 ```bash
 clipforge_build_dir=$(mktemp -d)
@@ -91,6 +91,14 @@ makepkg -si
 The recipe on `main` builds from the checksum-verified `v1.0.0` source archive.
 
 The resulting Arch package is `personal-clipforge`. It retains the `clipforge` command, so it conflicts with the unrelated AUR package named `clipforge`. This recipe installs the `clipforge(1)` man page and bash/zsh completions alongside the command.
+
+Rebuild after an Arch Python minor upgrade, such as 3.14 to 3.15. The package installs into the Python version's site-packages directory.
+
+### Release assets
+
+Pushing a version tag runs CI and prepares a draft GitHub release for review. The wheel, source distribution, and Arch package are built from the tagged commit. The standalone Arch recipe on `main` has its own pinned stable source and checksum.
+
+Download the assets and `SHA256SUMS` from the same release. Check them with `sha256sum -c SHA256SUMS`. Use `gh attestation verify <asset> --repo Aak4shz/Personal_ClipForge` to check each asset's GitHub build provenance. The release also includes the tested Python runtime SBOM and the Arch FFmpeg, VP9, and Opus package versions.
 
 ### Shell completion and man page
 
@@ -362,7 +370,9 @@ Classification comes from FFmpeg exit codes and stderr patterns, kept in one mod
 
 ### Watchdogs and corrupt regions
 
-Encodes run under a timeout of `max(60 s, clip duration × timeout_factor)`. A hung FFmpeg gets SIGTERM, then SIGKILL five seconds later, and the clip counts a transient fault. Live progress via `-progress pipe:1` catches stalls too.
+Each FFmpeg pass has a stall timeout of `max(60 s, clip duration × timeout_factor)` and an independent wall-clock deadline of three times the stall timeout, capped at one hour. A timeout sends SIGTERM, followed by SIGKILL after a five-second grace period if needed. A job can plan up to 20,000 clips. For longer inputs, increase the clip duration or split the source into smaller time ranges.
+
+`max_ram_mb` adjusts encoding settings based on a pre-encode RAM check. Use OS-level isolation and memory limits when processing untrusted media.
 
 Corruption detection is realistic about what is possible upfront: a quick check validates headers and stream info, and a `--deep-scan` flag can decode the whole file when wanted. Containment handles the rest: if clip #137 falls in a corrupt region, only clip #137 fails. The other 359 finish normally.
 
@@ -451,7 +461,7 @@ SQLite runs in WAL mode with foreign keys on and `synchronous=NORMAL`, so a cras
 | `attempts` | One row per encode: parameters used, result, size, exit code, last 2 KB of stderr |
 | `events` | Timestamped log of state changes, level, and message |
 
-State changes commit in a single transaction before the file rename happens. If the database itself is ever damaged, `clipforge verify` rebuilds state from `manifest.json` and the files on disk. Full FFmpeg stderr goes to per-job logs; the database keeps only a bounded tail so it cannot balloon.
+State changes commit in a single transaction before the file rename happens. If the database itself is ever damaged, `clipforge verify --rebuild` rebuilds state from `manifest.json` and the files on disk. Logs and SQLite store bounded FFmpeg diagnostics. ClipForge validates report and manifest files up to 64 MiB and supports legacy files without a schema version.
 
 ## CLI
 
@@ -471,7 +481,7 @@ Built with Typer: 16 subcommands, auto-help, shell completion.
 | `clipforge reprocess <input>` | Re-encode specific clips (`--clip N`, `--clips A-B`, `--force`) |
 | `clipforge verify <input>` | Output integrity check (`--deep`, `--rebuild`) |
 | `clipforge cancel [input]` | Cancel a paused or interrupted job (`--job-id`) |
-| `clipforge report [input]` | Print or export the report (`--job-id`, `--export`, `--json`) |
+| `clipforge report [input]` | Print or export the report (`--job-id`, `--export`, `--redact`, `--json`) |
 | `clipforge config` | Show and validate config (`--path`, `--file`, `--json`) |
 | `clipforge benchmark [input]` | Encode sample clips, report time, size, RAM, temperature |
 | `clipforge clean <dir>` | Preview orphan encoding files in a job with a manifest. Use `--yes` to delete or `--input <file>` to select a job directory. |
@@ -625,6 +635,8 @@ Hardware acceleration is off by default. Hardware VP9 encoders usually trade qua
 }
 ```
 
+Use `clipforge report --output <job-dir> --redact --export share.json` to share clip states and counts without local paths, commands, or diagnostic text. Export replaces an existing destination atomically. Select a local job by input or `--job-id` to get recovery advice from SQLite.
+
 `report.json`, written when the job ends:
 
 ```json
@@ -689,6 +701,8 @@ ClipForge/
 ```
 
 ## Testing approach
+
+CI tests Python 3.11 against the direct dependency floors and Python 3.12–3.14 against the hash-pinned runtime lock. To refresh the locks, run `uv pip compile --universal --python-version 3.11 --generate-hashes pyproject.toml -o requirements/runtime.txt` and the same command with `requirements/build.in` as input and `requirements/build.txt` as output. CI audits both locks and the minimum runtime resolution with `pip-audit`. The Arch job separately records the distribution media package versions and exercises an installed package.
 
 Test videos are generated with FFmpeg's synthetic sources, so the repo never carries large media files. Fixtures cover plain 1080p30, a noise-stressed worst case for size, truncated and mid-file-corrupt files, VFR, rotated phone video, HDR, and multichannel audio.
 
