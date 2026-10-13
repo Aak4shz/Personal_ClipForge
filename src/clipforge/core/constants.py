@@ -16,6 +16,7 @@ MIB = 1_048_576
 MAX_CLIP_SIZE_BYTES = 4 * MIB
 SAFETY_MARGIN_PERCENT = 5
 TARGET_CLIP_SIZE_BYTES = -(-MAX_CLIP_SIZE_BYTES * (100 - SAFETY_MARGIN_PERCENT) // 100)
+MAX_JOB_CLIPS = 20_000
 
 # Counter caps (RULE-15): 1 initial attempt plus at most the retries below,
 # never more than MAX_TOTAL_ENCODES FFmpeg runs for one clip.
