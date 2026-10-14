@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,14 +67,18 @@ def plan_job(
     Raises:
         UsageError: If range specifications or durations are invalid.
     """
-    if clip_duration_seconds < 1.0 or clip_duration_seconds > 600.0:
+    if not 1.0 <= clip_duration_seconds <= 600.0:
         raise UsageError(
             what=f"invalid clip duration: {clip_duration_seconds} s",
             meaning="clip duration must be between 1 and 600 seconds (FR-SPL-01)",
             fix="pass --duration between 1 and 600",
         )
 
-    if probe.duration_seconds is None or probe.duration_seconds <= 0:
+    if (
+        probe.duration_seconds is None
+        or not math.isfinite(probe.duration_seconds * 1_000_000)
+        or probe.duration_seconds <= 0
+    ):
         raise UsageError(
             what=f"cannot plan job for {probe.input_path}: unknown duration",
             meaning="file duration could not be determined",
@@ -81,6 +86,8 @@ def plan_job(
         )
 
     source_total_us = round(probe.duration_seconds * 1_000_000)
+    if not math.isfinite(min_tail_seconds * 1_000_000) or min_tail_seconds < 0:
+        raise UsageError(what="minimum tail duration must be finite and non-negative")
 
     # Range constraints (FR-INP-08)
     range_start_us = source_start_us
