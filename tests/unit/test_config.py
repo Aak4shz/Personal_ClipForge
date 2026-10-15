@@ -94,6 +94,13 @@ def test_max_size_accepts_a_mib_string() -> None:
     assert config.output.max_size == MAX_CLIP_SIZE_BYTES
 
 
+def test_max_size_is_capped_and_smaller_budgets_are_used() -> None:
+    with pytest.raises(UsageError, match=r"output\.max_size"):
+        load_config(overrides={"output.max_size": "8MiB"})
+    config = load_config(overrides={"output.max_size": "1MiB", "output.safety_margin_percent": 25})
+    assert config.output.target_size_bytes == 768 * 1024
+
+
 def test_target_is_the_ceiling_minus_the_margin() -> None:
     config = load_config()
     expected = math.ceil(MAX_CLIP_SIZE_BYTES * (100 - config.output.safety_margin_percent) / 100)
