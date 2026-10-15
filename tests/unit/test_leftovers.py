@@ -110,7 +110,7 @@ def test_hashing_and_fingerprints_match(tmp_path: Path) -> None:
     f = tmp_path / "video.mp4"
     f.write_bytes(b"hello clipforge")
     digest = sha256_file(f)
-    fp_dict = {"size_bytes": len(b"hello clipforge"), "sha256": digest}
+    fp_dict: dict[str, int | str] = {"size_bytes": len(b"hello clipforge"), "sha256": digest}
 
     assert fingerprints_match(fp_dict, fp_dict)
     assert fingerprints_match(digest, fp_dict)
@@ -353,9 +353,11 @@ def test_scheduler_writes_full_manifest_and_report(tmp_path: Path) -> None:
     assert manifest is not None
     assert manifest["total_clips"] == 1
     assert manifest["completed_clips"] == 1
-    assert manifest["clips"][0]["sha256"]
-    assert manifest["clips"][0]["start_us"] == 0
-    assert manifest["clips"][0]["duration_us"] == 10_000_000
+    clips = manifest["clips"]
+    assert isinstance(clips, list) and isinstance(clips[0], dict)
+    assert clips[0]["sha256"]
+    assert clips[0]["start_us"] == 0
+    assert clips[0]["duration_us"] == 10_000_000
 
     report = read_report(out_dir)
     assert report is not None
