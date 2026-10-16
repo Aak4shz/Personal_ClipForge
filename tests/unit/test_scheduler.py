@@ -6,8 +6,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from clipforge.core.config import ClipForgeConfig, FaultToleranceConfig, OptimizerConfig
 from clipforge.core.constants import ClipState, JobState
+from clipforge.core.errors import UsageError
 from clipforge.encoding.runner import EncodeResult
 from clipforge.encoding.verify import ClipVerification
 from clipforge.manager.scheduler import run_job
@@ -15,6 +18,8 @@ from clipforge.optimizer.quality import QualityVerdict
 from clipforge.planner.plan import JobPlan, plan_job
 from clipforge.probe.ffprobe import FFprobeResult
 from clipforge.probe.metadata import ProbeData, normalize
+from clipforge.storage.repo import load_job_clips
+from clipforge.utils.atomic import atomic_publish
 
 
 def _make_dummy_plan(tmp_path: Path, clip_count: int = 2) -> tuple[JobPlan, ProbeData]:
@@ -110,6 +115,64 @@ def test_run_job_success_all_clips(tmp_path: Path) -> None:
     assert clip1.exists()
     assert clip2.exists()
     assert not (output_dir / ".clipforge_tmp").exists()
+
+
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_recovery_reuses_verified_clip_at_publication(tmp_path: Path, after_rename: bool) -> None:
+    plan, probe = _make_dummy_plan(tmp_path, clip_count=1)
+    config = ClipForgeConfig()
+    config.quality.metric = "none"
+    db_path = tmp_path / "db" / "jobs.sqlite"
+    out = tmp_path / "output"
+    final = out / "clip_0001.webm"
+    payload = b"verified clip"
+
+    def encode(output_part_path: Path, **_kwargs: Any) -> EncodeResult:
+        output_part_path.write_bytes(payload)
+        return EncodeResult(
+            output_path=output_part_path,
+            exit_code=0,
+            success=True,
+            size_bytes=len(payload),
+            duration_seconds=0.1,
+            stderr_tail="",
+        )
+
+    def interrupt_publish(src: Path, dst: Path) -> None:
+        if dst != final or after_rename:
+            atomic_publish(src, dst)
+        if dst == final:
+            raise RuntimeError("simulated stop during publication")
+
+    with (
+        patch("clipforge.manager.scheduler.run_encode", side_effect=encode) as encodes,
+        patch(
+            "clipforge.manager.scheduler.verify_clip",
+            return_value=ClipVerification(
+                final, True, len(payload), False, "webm", "vp9", None, 10.0, []
+            ),
+        ),
+        patch("clipforge.manager.scheduler.atomic_publish", side_effect=interrupt_publish),
+        pytest.raises(RuntimeError, match="simulated stop"),
+    ):
+        run_job(plan, probe, config, out, db_path=db_path)
+    assert encodes.call_count == 1
+    assert load_job_clips(db_path, 1)[0]["state"] == ClipState.COMPLETED.value
+    assert final.exists() == after_rename
+
+    with (
+        patch("clipforge.manager.scheduler.run_encode") as resume_encode,
+        patch("clipforge.manager.scheduler.assert_disk_fit") as disk_check,
+    ):
+        result = run_job(plan, probe, config, out, db_path=db_path, job_id=1)
+    resume_encode.assert_not_called()
+    disk_check.assert_not_called()
+    assert result.state == JobState.COMPLETED
+    assert final.read_bytes() == payload
+
+    with pytest.raises(UsageError, match="already contains a job"):
+        run_job(plan, probe, config, out, db_path=tmp_path / "other" / "jobs.sqlite")
+    assert final.read_bytes() == payload
 
 
 def test_run_job_oversize_retry_and_exhaustion(tmp_path: Path) -> None:
