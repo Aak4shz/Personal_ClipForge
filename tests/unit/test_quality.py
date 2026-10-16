@@ -252,9 +252,22 @@ def test_check_quality_gate_threshold_pass_and_fail(tmp_path: Path) -> None:
     assert v_fail.score == pytest.approx(33.0)
 
 
+def test_perfect_psnr_is_a_success(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.webm"
+    verdict = check_quality_gate(
+        clip,
+        clip,
+        0,
+        1_000_000,
+        QualityConfig(metric="psnr"),
+        runner=lambda a: subprocess.CompletedProcess(a, 0, stdout="", stderr="PSNR average:inf\n"),
+    )
+    assert verdict.passed and verdict.score == float("inf")
+
+
 def test_check_tier0_gate_timing_and_resolution(tmp_path: Path) -> None:
     clip = tmp_path / "clip.webm"
-    clip.write_bytes(b"dummy")
+    clip.write_bytes(b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm")
 
     # Mock ffprobe returning 1920x1080 @ 10.0s
     mock_probe = FFprobeResult(
