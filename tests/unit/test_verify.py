@@ -49,7 +49,7 @@ def test_verify_oversize_file(tmp_path: Path) -> None:
 
 def test_verify_valid_clip(tmp_path: Path) -> None:
     clip = tmp_path / "valid.webm"
-    clip.write_bytes(b"dummy webm data" * 100)
+    clip.write_bytes(b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm" + b"data" * 100)
 
     mock_probe = FFprobeResult(
         format={"format_name": "matroska,webm", "duration": "10.0"},
@@ -68,6 +68,21 @@ def test_verify_valid_clip(tmp_path: Path) -> None:
         assert result.audio_codec == "opus"
         assert result.duration_seconds == 10.0
         assert len(result.errors) == 0
+
+
+def test_verify_matroska_and_mixed_timing_error(tmp_path: Path) -> None:
+    clip = tmp_path / "matroska.webm"
+    clip.write_bytes(b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska")
+    probe = FFprobeResult(
+        format={"format_name": "matroska,webm", "duration": "20"},
+        streams=[{"codec_type": "video", "codec_name": "vp9"}],
+    )
+    with patch("clipforge.encoding.verify.run_ffprobe", return_value=probe):
+        result = verify_clip(clip, expected_duration=10.0, expected_width=320)
+    assert not result.valid
+    assert not result.timing_mismatch
+    assert any("not WebM" in error for error in result.errors)
+    assert any("width" in error for error in result.errors)
 
 
 def test_verify_wrong_codecs_and_container(tmp_path: Path) -> None:
