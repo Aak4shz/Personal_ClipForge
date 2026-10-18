@@ -7,6 +7,7 @@ and the blueprint's ProbeData specification.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -156,7 +157,8 @@ def _parse_float(value: Any) -> float | None:
     if value is None or value == "N/A" or value == "":
         return None
     try:
-        return float(value)
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
     except (ValueError, TypeError):
         return None
 
