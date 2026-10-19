@@ -73,7 +73,7 @@ def parse_progress_chunk(lines: list[str]) -> ProgressFrame | None:
     # out_time_us or out_time_ms (FFmpeg uses out_time_us in modern builds)
     out_time_us = 0
     raw_time_us = data.get("out_time_us", "")
-    if raw_time_us and (raw_time_us.isdigit() or raw_time_us.startswith("-")):
+    if raw_time_us.removeprefix("-").isascii() and raw_time_us.removeprefix("-").isdecimal():
         out_time_us = int(raw_time_us)
 
     # Speed (e.g. '1.5x' or '1.5')
