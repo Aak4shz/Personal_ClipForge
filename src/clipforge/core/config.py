@@ -136,7 +136,7 @@ class FaultToleranceConfig(_Strict):
 
     fault_retries: int = Field(default=MAX_FAULT_RETRIES, ge=0)
     retry_delays_seconds: list[float] = Field(default_factory=lambda: list(RETRY_DELAYS_SECONDS))
-    timeout_factor: float = Field(default=20.0, gt=1.0)
+    timeout_factor: float = Field(default=20.0, gt=1.0, allow_inf_nan=False)
     tolerate_corruption: bool = False
 
 
