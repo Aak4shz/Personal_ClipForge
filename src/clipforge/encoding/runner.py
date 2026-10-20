@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import os
 import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from clipforge.core.errors import UsageError
 from clipforge.encoding.progress import ProgressFrame, parse_progress_chunk
 from clipforge.monitoring.sampler import process_ram_mb
 
@@ -103,7 +106,8 @@ def run_encode(
         output_part_path: Path to target .part output file.
         clip_duration_seconds: Duration of clip being encoded.
         timeout_factor: Factor for watchdog timeout = max(60s, duration * factor).
-        timeout: Explicit timeout in seconds (overrides timeout_factor if given).
+        timeout: Explicit stall timeout in seconds. A pass has at most triple the stall
+            timeout in wall-clock time, capped at one hour.
         on_progress: Optional callback invoked whenever a progress frame is parsed.
         is_analysis_pass: If True, command writes to null and does not produce output_part_path.
 
@@ -113,45 +117,58 @@ def run_encode(
     effective_timeout = (
         timeout if timeout is not None else max(60.0, clip_duration_seconds * timeout_factor)
     )
+    if not math.isfinite(effective_timeout) or effective_timeout <= 0:
+        raise UsageError(what="encode timeout must be finite and positive")
 
     # Ensure parent directory for .part file exists
     if not is_analysis_pass:
         output_part_path.parent.mkdir(parents=True, exist_ok=True)
 
     start_time = time.monotonic()
+    deadline = start_time + min(3 * effective_timeout, 3600.0)
     is_timeout = False
-    last_frames: list[ProgressFrame] = []
-    stderr_chunks: list[str] = []
+    last_progress: ProgressFrame | None = None
+    stderr_chunks: deque[str] = deque(maxlen=4)
 
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         start_new_session=True,
     )
 
     def _read_stdout() -> None:
-        if proc.stdout is None:
+        nonlocal last_progress
+        stdout = proc.stdout
+        if stdout is None:
             return
-        chunk: list[str] = []
-        for line in iter(proc.stdout.readline, ""):
+        chunk: deque[str] = deque(maxlen=32)
+        continued = False
+        for line in iter(lambda: stdout.readline(512), ""):
+            if continued or not line.endswith("\n"):
+                continued = not line.endswith("\n")
+                chunk.clear()
+                continue
             chunk.append(line)
-            if line.startswith("progress="):
-                frame = parse_progress_chunk(chunk)
+            if line.rstrip() in ("progress=continue", "progress=end"):
+                frame = parse_progress_chunk(list(chunk))
                 if frame:
-                    last_frames.append(frame)
+                    last_progress = frame
                     stall.tick()
                     if on_progress:
                         on_progress(frame)
-                chunk = []
+                chunk.clear()
 
     def _read_stderr() -> None:
         if proc.stderr is None:
             return
-        for line in iter(proc.stderr.readline, ""):
-            stderr_chunks.append(line)
+        stderr = proc.stderr
+        for chunk in iter(lambda: stderr.read(4096), ""):
+            stderr_chunks.append(chunk)
 
     t_out = threading.Thread(target=_read_stdout, daemon=True)
     t_err = threading.Thread(target=_read_stderr, daemon=True)
@@ -171,7 +188,7 @@ def run_encode(
                 peak_ram_mb = rss_mb
             if proc.poll() is not None:
                 break
-            if stall.is_stalled():
+            if time.monotonic() >= deadline or stall.is_stalled():
                 is_timeout = True
                 _kill_process_group(proc, signal.SIGTERM)
                 try:
@@ -200,8 +217,6 @@ def run_encode(
     stderr_tail = _extract_stderr_tail(raw_stderr)
     exit_code = proc.returncode if proc.returncode is not None else -1
 
-    last_prog = last_frames[-1] if last_frames else None
-
     # Check output file status
     if is_analysis_pass:
         size_bytes = 0
@@ -224,6 +239,6 @@ def run_encode(
         duration_seconds=duration,
         stderr_tail=stderr_tail,
         is_timeout=is_timeout,
-        last_progress=last_prog,
+        last_progress=last_progress,
         peak_ram_mb=round(peak_ram_mb, 2),
     )
