@@ -6,10 +6,9 @@ updated after every clip finishes (RULE-08 style atomicity).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import cast
 
+from clipforge.storage.job_metadata import METADATA_VERSION, ManifestDocument, read_job_metadata
 from clipforge.utils.atomic import atomic_write_json
 
 
@@ -36,6 +35,7 @@ def write_manifest(
     manifest_path = output_dir / "manifest.json"
 
     payload: dict[str, object] = {
+        "schema_version": METADATA_VERSION,
         "job_id": job_id,
         "clip_count": len(clips),
         "clips": clips,
@@ -73,12 +73,5 @@ def manifest_clips(manifest: dict[str, object] | None) -> dict[int, dict[str, ob
 
 
 def read_manifest(output_dir: Path) -> dict[str, object] | None:
-    """Read manifest.json from output_dir, or None if missing/invalid."""
-    manifest_path = output_dir / "manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return None
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return cast(dict[str, object], payload) if isinstance(payload, dict) else None
-    except (OSError, ValueError):
-        return None
+    """Read and validate manifest.json, or return None when it is absent."""
+    return read_job_metadata(output_dir / "manifest.json", ManifestDocument)
