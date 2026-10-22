@@ -3,21 +3,29 @@
 from __future__ import annotations
 
 import json
-import os
+from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
 
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ExitCode, JobState
 from clipforge.core.errors import UsageError
-from clipforge.reporting.report import build_job_report, read_report
+from clipforge.reporting.report import (
+    _recovery_command,
+    build_job_report,
+    read_report,
+    redact_report,
+)
 from clipforge.storage.db import _connect
+from clipforge.storage.job_metadata import MetadataError
 from clipforge.storage.repo import job_exists, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
+from clipforge.utils.atomic import atomic_write_json
 
 
 def _open_db() -> Path:
@@ -40,7 +48,7 @@ def _load_or_build_report(
     if output is not None and job_id is None and input_path is None:
         disk_report = read_report(output)
         if disk_report is not None:
-            return disk_report
+            return {**disk_report, "recovery_command": None}
 
     db_path = _open_db()
     job: dict[str, object] | None = None
@@ -54,7 +62,7 @@ def _load_or_build_report(
         else:
             disk_report = read_report(out_dir)
             if disk_report is not None:
-                return disk_report
+                return {**disk_report, "recovery_command": None}
 
     if job is None:
         raise UsageError(
@@ -64,9 +72,27 @@ def _load_or_build_report(
         )
 
     out_dir = Path(cast(str, job["output_dir"]))
-    disk_report = read_report(out_dir)
-    if disk_report is not None and disk_report.get("job_id") == job["id"]:
-        return disk_report
+    source = Path(cast(str, job["input_path"]))
+    state = JobState(cast(str, job["state"]))
+    failed = cast(int, job["failed_clips"])
+    review = cast(int, job["review_clips"])
+    with suppress(MetadataError):
+        disk_report = read_report(out_dir)
+        if disk_report is not None and all(
+            disk_report.get(report_key) == job[job_key]
+            for report_key, job_key in (
+                ("job_id", "id"),
+                ("state", "state"),
+                ("expected_clips", "total_clips"),
+                ("completed_clips", "completed_clips"),
+                ("failed_clips", "failed_clips"),
+                ("review_clips", "review_clips"),
+            )
+        ):
+            return {
+                **disk_report,
+                "recovery_command": _recovery_command(source, out_dir, state, failed, review),
+            }
 
     resolved_id = cast(int, job["id"])
     clips = load_job_clips(db_path, resolved_id)
@@ -76,16 +102,20 @@ def _load_or_build_report(
     )
     return build_job_report(
         job_id=resolved_id,
-        input_path=Path(cast(str, job["input_path"])),
+        input_path=source,
         output_dir=out_dir,
-        state=JobState(cast(str, job["state"])),
+        state=state,
         total_clips=cast(int, job["total_clips"]),
         completed_clips=cast(int, job["completed_clips"]),
-        failed_clips=cast(int, job["failed_clips"]),
-        review_clips=cast(int, job["review_clips"]),
+        failed_clips=failed,
+        review_clips=review,
         elapsed_seconds=elapsed,
         clips=clips,
     )
+
+
+def _plain_text(value: object) -> Text:
+    return Text("".join(c if c.isprintable() else " " for c in str(value)))
 
 
 def run(
@@ -114,25 +144,31 @@ def run(
         typer.Option(
             "--export",
             "-e",
-            help="Write the JSON report to this file path.",
+            help="Write the JSON report, replacing an existing destination.",
         ),
     ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Print the report as JSON."),
     ] = False,
+    redact: Annotated[
+        bool,
+        typer.Option("--redact", help="Remove paths, commands, and diagnostics for sharing."),
+    ] = False,
 ) -> None:
     """Print or export a structured job report."""
     report = _load_or_build_report(input_path=input_path, output=output, job_id=job_id)
+    if redact:
+        report = redact_report(report)
 
     if export_path is not None:
-        export_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = export_path.with_name(f".{export_path.name}.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, export_path)
+        try:
+            export_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(export_path, report)
+        except (OSError, ValueError) as exc:
+            raise UsageError(
+                what=f"cannot export report to {export_path}", meaning=str(exc)
+            ) from exc
 
     if json_output:
         typer.echo(json.dumps(report, indent=2))
@@ -142,8 +178,8 @@ def run(
     summary = Table(title=f"Job Report (ID {report['job_id']})", show_lines=False)
     summary.add_column("Field", style="bold cyan")
     summary.add_column("Value")
-    summary.add_row("Input", str(report["input_path"]))
-    summary.add_row("Output", str(report["output_dir"]))
+    summary.add_row("Input", _plain_text(report["input_path"]))
+    summary.add_row("Output", _plain_text(report["output_dir"]))
     summary.add_row("State", str(report["state"]))
     summary.add_row("Expected clips", str(report["expected_clips"]))
     summary.add_row("Completed clips", str(report["completed_clips"]))
@@ -171,12 +207,12 @@ def run(
             f_table.add_row(
                 str(item.get("index")),
                 str(item.get("state")),
-                str(item.get("error") or "-"),
+                _plain_text(item.get("error") or "-"),
             )
         console.print(f_table)
 
     if report.get("recovery_command"):
-        console.print(f"next: [cyan]{report['recovery_command']}[/cyan]")
+        console.print("next:", _plain_text(report["recovery_command"]))
     if export_path is not None:
-        console.print(f"[green]Exported report:[/green] {export_path}")
+        console.print("Exported report:", _plain_text(export_path))
     raise typer.Exit(code=ExitCode.SUCCESS.value)
