@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
 from clipforge.core.constants import ClipState, JobState
+from clipforge.storage.job_metadata import METADATA_VERSION, ReportDocument, read_job_metadata
 from clipforge.utils.atomic import atomic_write_json
 
 
@@ -20,16 +20,19 @@ def _recovery_command(
     review_clips: int,
 ) -> str | None:
     """Return the exact CLI command to recover any incomplete/failed/review clips."""
-    args = ["--output", str(output_dir.resolve())]
+    source, output = str(input_path.resolve()), str(output_dir.resolve())
+    if not source.isprintable() or not output.isprintable():
+        return None
+    args = ["--output", output]
     if state in (JobState.INTERRUPTED, JobState.PAUSED):
-        return shlex.join(["clipforge", "resume", *args, "--", str(input_path.resolve())])
+        return shlex.join(["clipforge", "resume", *args, "--", source])
     if failed_clips > 0 or state == JobState.FAILED:
         args += ["--failed"]
     elif review_clips > 0:
         args += ["--needs-review", "--profile", "best"]
     else:
         return None
-    return shlex.join(["clipforge", "retry", *args, "--", str(input_path.resolve())])
+    return shlex.join(["clipforge", "retry", *args, "--", source])
 
 
 def build_job_report(
@@ -50,8 +53,12 @@ def build_job_report(
     degraded_clips = 0
     largest_clip: dict[str, object] | None = None
     failures: list[dict[str, object]] = []
+    portable_clips: list[dict[str, object]] = []
 
     for c in clips:
+        if c.get("quality_score") == float("inf"):
+            c = {**c, "quality_score": "inf"}
+        portable_clips.append(c)
         encodes = int(cast(int, c.get("total_encodes") or 0))
         total_encodes += encodes
         deg = c.get("degradation")
@@ -84,6 +91,7 @@ def build_job_report(
             )
 
     return {
+        "schema_version": METADATA_VERSION,
         "job_id": job_id,
         "input_path": str(input_path),
         "output_dir": str(output_dir),
@@ -100,7 +108,7 @@ def build_job_report(
         "recovery_command": _recovery_command(
             input_path, output_dir, state, failed_clips, review_clips
         ),
-        "clips": list(clips),
+        "clips": portable_clips,
     }
 
 
@@ -113,12 +121,43 @@ def write_report(output_dir: Path, report: dict[str, Any]) -> Path:
 
 
 def read_report(output_dir: Path) -> dict[str, Any] | None:
-    """Read report.json from output_dir if present and valid."""
-    report_path = output_dir / "report.json"
-    if report_path.is_symlink() or not report_path.is_file():
-        return None
-    try:
-        payload = json.loads(report_path.read_text(encoding="utf-8"))
-        return cast(dict[str, Any], payload) if isinstance(payload, dict) else None
-    except (OSError, ValueError):
-        return None
+    """Read and validate report.json, or return None when it is absent."""
+    return read_job_metadata(output_dir / "report.json", ReportDocument)
+
+
+def redact_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Keep only known status and numeric fields for sharing."""
+    redacted = {
+        key: report[key]
+        for key in (
+            "job_id",
+            "state",
+            "expected_clips",
+            "completed_clips",
+            "review_clips",
+            "failed_clips",
+            "total_encodes",
+            "degraded_clips",
+            "total_time_seconds",
+        )
+    }
+    largest = report.get("largest_clip")
+    return {
+        **redacted,
+        "schema_version": METADATA_VERSION,
+        "input_path": "[redacted]",
+        "output_dir": "[redacted]",
+        "largest_clip": {"index": largest["index"], "size_bytes": largest["size_bytes"]}
+        if largest
+        else None,
+        "failures": [{"index": row["index"], "state": row["state"]} for row in report["failures"]],
+        "clips": [
+            {
+                key: row[key]
+                for key in ("index", "state", "size_bytes", "total_encodes")
+                if key in row
+            }
+            for row in report["clips"]
+        ],
+        "recovery_command": None,
+    }
