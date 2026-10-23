@@ -66,6 +66,7 @@ from clipforge.planner.plan import JobPlan
 from clipforge.probe.metadata import ProbeData
 from clipforge.reporting.report import build_job_report, write_report
 from clipforge.storage.db import _connect
+from clipforge.storage.job_metadata import MetadataError
 from clipforge.storage.manifest import manifest_clips, read_manifest, write_manifest
 from clipforge.storage.repo import (
     append_attempt,
@@ -355,10 +356,10 @@ def _run_job_locked(
             "quality_threshold": c.quality_threshold,
         }
 
-    old_manifest = read_manifest(output_dir)
     old_records: dict[int, dict[str, object]] = {}
-    if old_manifest is not None and old_manifest.get("job_id") == job_id:
-        with contextlib.suppress(ValueError):
+    with contextlib.suppress(MetadataError, ValueError):
+        old_manifest = read_manifest(output_dir)
+        if old_manifest is not None and old_manifest.get("job_id") == job_id:
             old_records = manifest_clips(old_manifest)
     saved_hashes = {row["index"]: row.get("sha256") for row in existing}
     records = [
