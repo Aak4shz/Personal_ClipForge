@@ -17,6 +17,12 @@ def test_parse_microseconds_numeric() -> None:
     assert parse_time_to_microseconds(1.5) == 1_500_000
 
 
+@pytest.mark.parametrize("invalid", ["nan", "inf", "-inf", "1e308", float("inf")])
+def test_parse_microseconds_requires_finite_time(invalid: str | float) -> None:
+    with pytest.raises(UsageError, match="finite"):
+        parse_time_to_microseconds(invalid)
+
+
 def test_parse_microseconds_strings() -> None:
     assert parse_time_to_microseconds("10") == 10_000_000
     assert parse_time_to_microseconds("10s") == 10_000_000
