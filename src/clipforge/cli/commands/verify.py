@@ -27,6 +27,7 @@ from clipforge.core.errors import UsageError
 from clipforge.encoding.verify import deep_verify_clip
 from clipforge.manager.locks import JobLock
 from clipforge.storage.db import _connect, transaction
+from clipforge.storage.job_metadata import METADATA_VERSION
 from clipforge.storage.manifest import manifest_clips, read_manifest
 from clipforge.storage.repo import job_exists, jobs_at_output, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
@@ -517,6 +518,7 @@ def _repair_rows(
             (final_state.value, total, completed, failed, review, time.time(), job_id),
         )
     return {
+        "schema_version": METADATA_VERSION,
         "job_id": job_id,
         "input_path": str(input_path),
         "config_snapshot": snapshot,
