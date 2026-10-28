@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import pytest
 
+from clipforge.core.constants import MAX_JOB_CLIPS
+from clipforge.core.errors import UsageError
 from clipforge.planner.boundaries import calculate_boundaries
+
+
+def test_boundary_limit_includes_only_kept_tails() -> None:
+    duration = MAX_JOB_CLIPS * 10 + 1
+    with pytest.raises(UsageError, match="job exceeds"):
+        calculate_boundaries(duration, 10, tail_policy="keep", min_tail_us=2)
+    assert (
+        len(calculate_boundaries(duration, 10, tail_policy="drop", min_tail_us=2)) == MAX_JOB_CLIPS
+    )
 
 
 def test_ten_minute_exact_sixty_clips() -> None:
