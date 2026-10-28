@@ -94,3 +94,25 @@ def test_run_encode_watchdog_timeout(tmp_path: Path) -> None:
     assert res.success is False
     assert res.is_timeout is True
     assert not part_path.exists()  # Cleaned up on timeout!
+
+
+def test_encode_deadline_with_ongoing_progress_and_bounded_diagnostics(tmp_path: Path) -> None:
+    script = (
+        "import sys, time\n"
+        "sys.stderr.write('a' * 100000 + 'diagnostic tail\\n'); sys.stderr.flush()\n"
+        "print('b' * 100000, flush=True)\n"
+        "for frame in range(120):\n"
+        "    print(f'frame={frame}\\nprogress=continue', flush=True)\n"
+        "    time.sleep(0.05)\n"
+    )
+    result = run_encode(
+        [sys.executable, "-c", script],
+        tmp_path / "output.part",
+        timeout=0.6,
+        is_analysis_pass=True,
+    )
+    assert result.is_timeout and not result.success
+    assert result.last_progress is not None and result.last_progress.frame >= 5
+    assert 1.8 <= result.duration_seconds < 4
+    assert len(result.stderr_tail) == 4096
+    assert result.stderr_tail.endswith("diagnostic tail")
