@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import stat
 from pathlib import Path
@@ -23,6 +24,7 @@ from clipforge.probe.metadata import normalize
 from clipforge.reporting.report import build_job_report, read_report, write_report
 from clipforge.reporting.summary import render_terminal_summary
 from clipforge.storage.db import _connect
+from clipforge.storage.job_metadata import MetadataError
 from clipforge.storage.manifest import read_manifest
 from clipforge.storage.repo import load_job, load_job_clips
 from clipforge.storage.schema import init_schema
@@ -178,6 +180,28 @@ def test_log_bounds_rotation_and_permissions(tmp_path: Path) -> None:
         assert stat.S_IMODE((log_dir / "application.log.1").stat().st_mode) == 0o640
     finally:
         close_fn()
+
+
+def test_manifest_validates_version_types_and_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "manifest.json"
+    assert read_manifest(tmp_path) is None
+    valid = {"job_id": 1, "clip_count": 1, "clips": [{"index": 1, "state": "COMPLETED"}]}
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    assert read_manifest(tmp_path) == valid
+
+    for invalid in (
+        {**valid, "schema_version": 2},
+        {**valid, "clips": [{"index": 1, "state": "COMPLETED", "size_attempts": "1"}]},
+    ):
+        path.write_text(json.dumps(invalid), encoding="utf-8")
+        with pytest.raises(MetadataError, match="invalid job metadata"):
+            read_manifest(tmp_path)
+
+    monkeypatch.setattr("clipforge.storage.job_metadata.MAX_METADATA_BYTES", 4)
+    with pytest.raises(MetadataError, match="at most"):
+        read_manifest(tmp_path)
 
 
 def test_report_build_write_read_and_summary(tmp_path: Path) -> None:
