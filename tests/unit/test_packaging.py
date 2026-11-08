@@ -103,11 +103,14 @@ def test_m9_man_page_covers_all_commands_and_options() -> None:
 
 
 def test_m9_pkgbuild_metadata_and_artifacts() -> None:
-    """PKGBUILD tracks version, GPL-3.0-only, system ffmpeg, man page, and completions."""
+    """The Arch recipe pins its stable source and ships CLI integration files."""
     pkgbuild = (REPO_ROOT / "PKGBUILD").read_text(encoding="utf-8")
     assert "pkgname=personal-clipforge" in pkgbuild
     assert "conflicts=('clipforge')" in pkgbuild
-    assert f"pkgver={__version__}" in pkgbuild
+    version = next(
+        line.removeprefix("pkgver=") for line in pkgbuild.splitlines() if line.startswith("pkgver=")
+    )
+    assert "/refs/tags/v$pkgver" in pkgbuild
     assert "license=('GPL-3.0-only')" in pkgbuild
     assert "'ffmpeg'" in pkgbuild
     assert "docs/clipforge.1" in pkgbuild
@@ -125,5 +128,5 @@ def test_m9_pkgbuild_metadata_and_artifacts() -> None:
         assert proc.returncode == 0, proc.stderr
         assert "pkgname = personal-clipforge" in proc.stdout
         assert "conflicts = clipforge" in proc.stdout
-        assert f"pkgver = {__version__}" in proc.stdout
+        assert f"pkgver = {version}" in proc.stdout
         assert "depends = ffmpeg" in proc.stdout
