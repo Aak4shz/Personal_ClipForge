@@ -10,10 +10,57 @@ import pytest
 from typer.testing import CliRunner
 
 from clipforge.cli.main import app
-from clipforge.core.constants import ExitCode
+from clipforge.core.constants import ClipState, ExitCode, JobState
+from clipforge.reporting.report import build_job_report
 from clipforge.storage.manifest import read_manifest
 
 runner = CliRunner()
+
+
+def test_report_export_redacts_and_replaces_atomically(tmp_path: Path) -> None:
+    report = build_job_report(
+        job_id=1,
+        input_path=tmp_path / "personal-video.mp4",
+        output_dir=tmp_path,
+        state=JobState.FAILED,
+        total_clips=1,
+        completed_clips=0,
+        failed_clips=1,
+        review_clips=0,
+        elapsed_seconds=1.0,
+        clips=[{"index": 1, "state": ClipState.FAILED.value, "error": "private diagnostic"}],
+    )
+    report.pop("schema_version")  # A legacy report is still displayable.
+    report["recovery_command"] = "untrusted suggested command"
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    output = tmp_path / "share.json"
+    output.write_text("old export", encoding="utf-8")
+    unrelated = tmp_path / "keep.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+    (tmp_path / ".share.json.tmp").symlink_to(unrelated)
+
+    imported = runner.invoke(app, ["report", "--output", str(tmp_path), "--json"])
+    assert imported.exit_code == ExitCode.SUCCESS.value, imported.output
+    assert json.loads(imported.output)["recovery_command"] is None
+
+    result = runner.invoke(
+        app,
+        ["report", "--output", str(tmp_path), "--redact", "--export", str(output), "--json"],
+    )
+    assert result.exit_code == ExitCode.SUCCESS.value, result.output
+    exported = output.read_text(encoding="utf-8")
+    assert json.loads(exported) == json.loads(result.output)
+    assert json.loads(exported)["failed_clips"] == 1
+    for private in (str(tmp_path), "personal-video", "private diagnostic", "untrusted suggested"):
+        assert private not in exported
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+    report["failures"][0]["index"] = "1"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    invalid = runner.invoke(app, ["report", "--output", str(tmp_path), "--json"])
+    assert invalid.exit_code == ExitCode.USAGE.value
+    assert "invalid job metadata" in invalid.output
 
 
 def test_clean_requires_explicit_job_directory(
@@ -181,6 +228,11 @@ def test_split_status_report_clean_and_verify_e2e(
     assert rp_data["completed_clips"] == 2
     assert exported.is_file()
     assert json.loads(exported.read_text(encoding="utf-8")) == rp_data
+    cached = out_dir / "report.json"
+    cached.write_text(json.dumps({**rp_data, "recovery_command": "untrusted"}), encoding="utf-8")
+    regenerated = runner.invoke(app, ["report", str(video), "--output", str(out_dir), "--json"])
+    assert regenerated.exit_code == ExitCode.SUCCESS.value
+    assert json.loads(regenerated.output)["recovery_command"] is None
 
     # clean command: plants orphan .part & passlog, verifies dry-run + actual clean keep real clips
     tmp_sub = out_dir / ".clipforge_tmp"
