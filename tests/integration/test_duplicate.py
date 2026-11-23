@@ -67,6 +67,22 @@ def test_duplicate_detected_none_when_no_job(tmp_path: Path) -> None:
     assert duplicate_detected(db_path, input_file, out_dir) is None
 
 
+def test_queue_paths_survive_working_directory_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "db" / "clipforge.db"
+    with _connect(db_path) as conn:
+        init_schema(conn)
+    monkeypatch.chdir(tmp_path)
+    source = Path("in.mp4")
+    output = Path("clips")
+    job_id = create_job(db_path, source, output, {})
+    working_dir = tmp_path / "new-cwd"
+    working_dir.mkdir()
+    monkeypatch.chdir(working_dir)
+    assert duplicate_detected(db_path, Path("../in.mp4"), tmp_path / "clips") == (job_id, "PENDING")
+
+
 def test_fingerprint_returns_size_and_sha(tmp_path: Path) -> None:
     """fingerprint returns size_bytes and sha256 for a file."""
     f = tmp_path / "fingerprint_me.bin"
