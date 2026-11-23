@@ -131,7 +131,7 @@ app.command("config", help="Show and validate configuration. Lands in Phase 11."
 )
 app.command(
     "benchmark",
-    help="Measure profiles and thread counts on this machine. Lands in Phase 13.",
+    help="Measure profiles and thread counts on this machine.",
 )(_wrap_command(benchmark.run))
 app.command("clean", help="Remove orphan .part files. Lands in Phase 11.")(_wrap_command(clean.run))
 
