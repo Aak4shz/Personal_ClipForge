@@ -7,7 +7,7 @@
 | **Maintainer** | Whoever is working: Aakash or any agent |
 | **Repo** | `/home/aakash/Code/Personal_ClipForge` |
 | **Remote** | `https://github.com/Aak4shz/Personal_ClipForge.git` |
-| **Last updated** | 2026-11-29 |
+| **Last updated** | 2026-11-30 |
 
 **Start every session on this project by reading this file.** It is the fastest map of where things stand, and it is written to be read by the next session, the next model, or the next agent with no other context. Everything here is kept current on purpose; trust it, and keep it that way by updating it as you work.
 
@@ -63,25 +63,37 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done; Phase 12 (Batch, queue, dashboard) done |
-| Current phase | Phase 12 (Batch, queue, dashboard), done |
-| Next action | Phase 13 (Performance and diagnostics) |
+| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done; Phase 12 (Batch, queue, dashboard) done; Phase 13 (Performance and diagnostics) done |
+| Current phase | Phase 13 (Performance and diagnostics), done |
+| Next action | Phase 14 (Hardening) |
 | Blockers | None |
-| Last session | 2026-11-29: completed Phase 12 per the Phase 12 build table:
-- `cli/commands/batch.py`: many files and/or folders, `--recursive`, `--yes` for non-interactive runs, per-video `<root>/<stem>/` output with `_2` suffixes on stem collisions; one rejected input never touches another video's output
-- `cli/inputs.py`: `expand_inputs()` accepts explicit files as given, scans folders for known video extensions, deduplicates by resolved path
-- `cli/commands/queue.py`: `list`, `pause`, `resume`, `priority`; pause is cooperative between clips; resume reuses `prepare_resume` + `run_job`
-- `monitoring/dashboard.py`: Rich `Live` view with progress, ETA from real speed, current clip, counters, size against budget, CPU/RAM/disk vitals; plain lines without a TTY; `--json-progress` for machines; `--no-dashboard` always available
-- `monitoring/counters.py` + `manager/scheduler.py`: `completed + active + pending + failed + review = total` enforced on every scheduler finish and every dashboard sample (FR-DASH-02, RULE-74); scheduler also stops between clips when the job row is PAUSED
-- `storage/schema.py` + `storage/repo.py`: schema v2 adds `jobs.priority` with an additive migration; `list_jobs()` orders `priority DESC, created_at ASC, id ASC`
-- `cli/commands/split.py`: gained `--no-dashboard` and `--json-progress`; `--json` and `--json-progress` are mutually exclusive
-- tests: `tests/unit/test_counter_invariant.py`, `tests/unit/test_dashboard.py`, `tests/unit/test_inputs.py`, `tests/integration/test_batch.py`, `tests/integration/test_pause.py`, `tests/integration/test_queue.py`
-evidence: pytest 262 passed; mypy --strict 0 issues in 110 files; ruff check clean |
-| Coding session plan | Phase 12: batch, queue, dashboard - complete |
+| Last session | 2026-11-30: completed Phase 13 per the Phase 13 build table:
+- `monitoring/sampler.py`: `DiskFullError(FatalJobError)`, `apply_ram_guard` (halves threads and caps `lag_in_frames <= 8` under RAM pressure), `read_max_temperature_celsius`, `is_thermal_hot`, and `wait_for_thermal_cooldown` on `/sys/class/thermal`
+- `encoding/builder.py` + `encoding/runner.py`: `lag_in_frames` override, `vp9_vaapi` command assembly, `detect_vaapi_device`, and per-encode `peak_ram_mb` tracking
+- `cli/commands/doctor.py`: surfaces `vp9_vaapi encoder` as an optional component
+- `manager/scheduler.py` + `cli/commands/split.py`: `--hw-accel off|auto|vaapi` (default `off`) with automatic fallback to software `libvpx-vp9`, thermal cooldown wait, RAM guard throttling, and runtime disk pause (`JobState.PAUSED` + `DiskFullError`)
+- `cli/commands/benchmark.py` + `core/config.py`: `recommend_performance_settings` derives recommended `output.profile` and `performance.ffmpeg_threads` from benchmark measurements (time, size, peak RAM, temperature) while leaving built-in defaults untouched (RULE-53, RULE-75)
+- tests: `tests/unit/test_phase13_guards.py`, `tests/integration/test_benchmark.py`, updated `tests/integration/test_resume.py`
+evidence: pytest 273 passed; mypy --strict 0 issues in 68 source files; ruff check clean; real CLI `doctor` and `benchmark` verified on host (2.0s 1080p30 clip: balanced@3t 0.61x / 418.7 MiB / 66.0 C; vp9_vaapi@1t 3.21x / 145.3 MiB / 60.0 C) |
+| Coding session plan | Phase 13: performance and diagnostics - complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-11-30 · Phase 13, Performance and diagnostics
+
+what: completed Phase 13 per the Phase 13 build table:
+- `monitoring/sampler.py`: `DiskFullError` now inherits from `FatalJobError` (exit 4); added `apply_ram_guard` (halves threads with floor 1 and caps `lag_in_frames` to 8 when available RAM < `max_ram_mb` or process RSS >= `max_ram_mb`) and thermal monitoring (`read_max_temperature_celsius`, `is_thermal_hot`, `wait_for_thermal_cooldown`) reading `/sys/class/thermal/thermal_zone*/temp`
+- `encoding/builder.py` and `encoding/runner.py`: added `lag_in_frames` override, `use_vaapi` / `vaapi_device` (`vp9_vaapi` via `format=nv12,hwupload`), `detect_vaapi_device`, and `peak_ram_mb` polling in `run_encode`
+- `cli/commands/doctor.py`: added optional `vp9_vaapi encoder` probe alongside `vaapi hwaccel`
+- `manager/scheduler.py` and `cli/commands/split.py`: added `--hw-accel off|auto|vaapi` (default `off`) with automatic fallback to `libvpx-vp9` on missing/failing VAAPI, thermal pause before clip encode, RAM guard before each encode command, and runtime disk pause setting `JobState.PAUSED` before raising `DiskFullError`
+- `cli/commands/benchmark.py` and `core/config.py`: implemented `clipforge benchmark` (synthetic 1080p30 sample under `XDG_STATE_HOME` or `--input`, Rich table + `--json` with run context per RULE-75) and `recommend_performance_settings` keeping built-in defaults intact (RULE-53)
+- `tests/unit/test_phase13_guards.py`, `tests/integration/test_benchmark.py`, `tests/integration/test_resume.py`: added 11 new tests and updated runtime disk pause expectation to `DiskFullError` + `JobState.PAUSED`
+
+evidence: pytest 273 passed; ruff check clean; mypy --strict 0 issues across 68 source files; hand-tested `clipforge doctor` and `clipforge benchmark` on host.
+
+next: Phase 14 (Hardening).
 
 ### 2026-11-29 · Phase 12, Batch, queue, dashboard
 
@@ -234,7 +246,7 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 | 10 | Fault tolerance | done (2026-11-28) | 2026-11-28 |
 | 11 | Recovery commands | done (2026-11-28) | 2026-11-28 |
 | 12 | Batch, queue, dashboard | done (2026-11-29) | 2026-11-29 |
-| 13 | Performance and diagnostics | not started | |
+| 13 | Performance and diagnostics | done (2026-11-30) | 2026-11-30 |
 | 14 | Hardening | not started | |
 | 15 | Packaging | not started | |
 
@@ -247,10 +259,10 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 12 (Batch, queue, dashboard) done; 13 (Performance and diagnostics) not started |
+| Phase | 13 (Performance and diagnostics) done; 14 (Hardening) not started |
 | Files in flight | none |
-| In-flight detail | Phase 12 complete and verified (262 tests pass, ruff/mypy clean). Work is uncommitted pending the owner's backdate date. Ready for Phase 13: performance and diagnostics per Phases.md. |
-| Claimed at | 2026-11-29 |
+| In-flight detail | Phase 13 complete and verified (273 tests pass, ruff and mypy strict clean). Ready for Phase 14: hardening per Phases.md. |
+| Claimed at | 2026-11-30 |
 
 ## 6. Decisions log
 
@@ -307,8 +319,8 @@ Append-only. One entry per lesson, written for the session that has not lived it
 | `Memory.md` | This file: cross-session state | living | 2026-11-14 |
 | `LICENSE` | GPL-3.0 | complete | 2026-11-12 |
 | `pyproject.toml` | Packaging and tool config: deps, console script, ruff, mypy, pytest | complete | 2026-11-14 |
-| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard | Phases 1-12 done; modules grow phase by phase | 2026-11-29 |
-| `tests/**` | Test suite: unit and integration tests per phase (262 passing) | Phases 1-12 done; grows phase by phase | 2026-11-29 |
+| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard, benchmark | Phases 1-13 done; modules grow phase by phase | 2026-11-30 |
+| `tests/**` | Test suite: unit and integration tests per phase (273 passing) | Phases 1-13 done; grows phase by phase | 2026-11-30 |
 | `docs/superpowers/specs/` | Design docs, one per phase where the choices were not obvious | living | 2026-11-29 |
 | `docs/superpowers/plans/` | Implementation plans, task-by-task with tests | living | 2026-11-29 |
 | `.venv/` | Local virtualenv, Python 3.14, editable install (gitignored) | active | 2026-11-14 |
