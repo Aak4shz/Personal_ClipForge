@@ -153,6 +153,17 @@ def collect(runner: Runner = system_runner) -> list[Component]:
     else:
         vaapi_detail = "not listed by `ffmpeg -hwaccels`"
     components.append(Component("vaapi hwaccel", vaapi_present, vaapi_detail, required=False))
+
+    vp9_vaapi_present = _has_token(encoders, "vp9_vaapi")
+    if vp9_vaapi_present:
+        vp9_vaapi_detail = "listed by `ffmpeg -encoders`"
+    elif encoders is None:
+        vp9_vaapi_detail = ffmpeg_missing
+    else:
+        vp9_vaapi_detail = "not listed by `ffmpeg -encoders`"
+    components.append(
+        Component("vp9_vaapi encoder", vp9_vaapi_present, vp9_vaapi_detail, required=False)
+    )
     return components
 
 
