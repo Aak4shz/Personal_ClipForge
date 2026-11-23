@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -282,3 +283,81 @@ def load_config(
             meaning=details,
             fix="correct the named keys in the config file or on the command line",
         ) from exc
+
+
+@dataclass(frozen=True)
+class BenchmarkMeasurement:
+    """One completed profile x threads benchmark run."""
+
+    profile: ProfileName
+    threads: int
+    clip_seconds: float
+    elapsed_seconds: float
+    size_bytes: int
+    peak_ram_mb: float
+    temperature_c: float | None = None
+    success: bool = True
+
+
+@dataclass(frozen=True)
+class MachineRecommendation:
+    """Recommended config values derived from benchmark measurements (D12 safe)."""
+
+    profile: ProfileName
+    ffmpeg_threads: int
+    reason: str
+
+
+def recommend_performance_settings(
+    measurements: Sequence[BenchmarkMeasurement],
+    max_ram_mb: int = 1500,
+) -> MachineRecommendation:
+    """Pick the best (profile, ffmpeg_threads) without altering built-in defaults (RULE-53)."""
+    passing = [m for m in measurements if m.success and m.elapsed_seconds > 0]
+    if not passing:
+        return MachineRecommendation(
+            profile="balanced",
+            ffmpeg_threads=3,
+            reason="no successful benchmark runs; falling back to safe defaults",
+        )
+
+    within_ram = [m for m in passing if m.peak_ram_mb <= max_ram_mb] or passing
+
+    def _speed(m: BenchmarkMeasurement) -> float:
+        return m.clip_seconds / m.elapsed_seconds
+
+    def _best_threads_for(profile: ProfileName) -> BenchmarkMeasurement | None:
+        rows = [m for m in within_ram if m.profile == profile]
+        if not rows:
+            return None
+        fastest = max(rows, key=_speed)
+        fast_speed = _speed(fastest)
+        # Prefer fewer threads if within 5% of peak throughput to avoid contention.
+        near_peak = [m for m in rows if _speed(m) >= fast_speed * 0.95]
+        return min(near_peak, key=lambda m: m.threads)
+
+    balanced_pick = _best_threads_for("balanced")
+    best_pick = _best_threads_for("best")
+    fast_pick = _best_threads_for("fast")
+
+    if best_pick is not None and _speed(best_pick) >= 0.8:
+        chosen = best_pick
+        reason = f"'best' ran at {_speed(chosen):.2f}x realtime within {chosen.peak_ram_mb:.0f} MiB"
+    elif balanced_pick is not None and (_speed(balanced_pick) >= 0.4 or fast_pick is None):
+        chosen = balanced_pick
+        reason = (
+            f"'balanced' ran at {_speed(chosen):.2f}x realtime within {chosen.peak_ram_mb:.0f} MiB"
+        )
+    elif fast_pick is not None:
+        chosen = fast_pick
+        reason = f"'fast' chosen for throughput ({_speed(chosen):.2f}x realtime)"
+    else:
+        chosen = max(within_ram, key=_speed)
+        reason = f"fastest passing run ({_speed(chosen):.2f}x realtime)"
+
+    return MachineRecommendation(
+        profile=chosen.profile,
+        ffmpeg_threads=chosen.threads,
+        reason=reason,
+    )
+
