@@ -86,6 +86,20 @@ def _install_fakes(monkeypatch: pytest.MonkeyPatch, bad_names: set[str] | None =
     monkeypatch.setattr("clipforge.cli.commands.batch.run_job", fake_run_job)
 
 
+def test_separate_batches_with_same_stem_keep_prior_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fakes(monkeypatch)
+    first = _touch(tmp_path / "a" / "same.mp4")
+    second = _touch(tmp_path / "b" / "same.mp4")
+    root = tmp_path / "out"
+    for input_file in (first, second):
+        result = runner.invoke(app, ["batch", str(input_file), "--yes", "--output", str(root)])
+        assert result.exit_code == ExitCode.SUCCESS.value, result.output
+    assert (root / "same" / "clip_0001.webm").is_file()
+    assert (root / "same_2" / "clip_0001.webm").is_file()
+
+
 @pytest.fixture(autouse=True)
 def _isolated_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
@@ -131,6 +145,26 @@ def test_batch_same_stem_gets_distinct_folders(
     assert result.exit_code == ExitCode.SUCCESS.value, result.stdout
     assert (root / "same" / "clip_0001.webm").is_file()
     assert (root / "same_2" / "clip_0001.webm").is_file()
+
+
+def test_batch_uses_configured_duration_and_tail_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fakes(monkeypatch)
+    probe = _probe_result()
+    probe.format["duration"] = "2.5"
+    monkeypatch.setattr("clipforge.cli.commands.batch.run_ffprobe", lambda _: probe)
+    config_home = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    config_file = config_home / "clipforge" / "config.yaml"
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        "processing:\n  clip_duration_seconds: 2.0\n  tail_policy: keep\n", encoding="utf-8"
+    )
+    video = _touch(tmp_path / "movie.mp4")
+    result = runner.invoke(app, ["batch", str(video), "--yes", "--output", str(tmp_path / "out")])
+    assert result.exit_code == ExitCode.SUCCESS.value, result.output
+    assert "2/2" in result.output
 
 
 def test_batch_recursive_folder_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
