@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clipforge.encoding.progress import ProgressFrame, parse_progress_chunk
+from clipforge.monitoring.sampler import process_ram_mb
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,38 @@ class EncodeResult:
     stderr_tail: str
     is_timeout: bool = False
     last_progress: ProgressFrame | None = None
+    peak_ram_mb: float = 0.0
+
+
+def detect_vaapi_device(dri_dir: Path = Path("/dev/dri")) -> Path | None:
+    """Return a usable VAAPI render node if FFmpeg supports ``vp9_vaapi``, else None."""
+    candidates = sorted(dri_dir.glob("renderD*")) if dri_dir.is_dir() else []
+    if not candidates:
+        return None
+    preferred = dri_dir / "renderD128"
+    device = preferred if preferred in candidates else candidates[0]
+    try:
+        hw = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-hwaccels"],
+            capture_output=True,
+            text=True,
+            check=False,
+            shell=False,
+        )
+        enc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            check=False,
+            shell=False,
+        )
+    except OSError:
+        return None
+    if hw.returncode != 0 or enc.returncode != 0:
+        return None
+    if "vaapi" not in hw.stdout or "vp9_vaapi" not in enc.stdout:
+        return None
+    return device
 
 
 def _extract_stderr_tail(raw_stderr: str, max_lines: int = 50, max_chars: int = 4096) -> str:
@@ -127,11 +160,15 @@ def run_encode(
     stall = ProgressWatchdog(stall_seconds=effective_timeout)
     t_out.start()
     t_err.start()
+    peak_ram_mb = 0.0
     try:
         # Poll for completion instead of blocking: tick the watchdog whenever
         # a progress frame arrives, and treat a stall as a timeout so a dead
         # FFmpeg does not hang the whole job (FR-FT-07 / FR-FT-08).
         while True:
+            rss_mb = process_ram_mb(proc.pid)
+            if rss_mb is not None and rss_mb > peak_ram_mb:
+                peak_ram_mb = rss_mb
             if proc.poll() is not None:
                 break
             if stall.is_stalled():
@@ -188,4 +225,5 @@ def run_encode(
         stderr_tail=stderr_tail,
         is_timeout=is_timeout,
         last_progress=last_prog,
+        peak_ram_mb=round(peak_ram_mb, 2),
     )
