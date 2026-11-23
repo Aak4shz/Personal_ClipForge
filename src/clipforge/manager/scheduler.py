@@ -25,13 +25,20 @@ from clipforge.core.constants import (
     JobState,
 )
 from clipforge.encoding.builder import build_clip_command
+from clipforge.encoding.profiles import calculate_lag_in_frames
 from clipforge.encoding.progress import ProgressFrame
-from clipforge.encoding.runner import run_encode
+from clipforge.encoding.runner import detect_vaapi_device, run_encode
 from clipforge.encoding.verify import verify_clip
 from clipforge.manager.classifier import classify
 from clipforge.manager.locks import JobLock
 from clipforge.monitoring.counters import assert_counter_invariant
-from clipforge.monitoring.sampler import assert_disk_fit, free_bytes
+from clipforge.monitoring.sampler import (
+    DiskFullError,
+    apply_ram_guard,
+    assert_disk_fit,
+    free_bytes,
+    wait_for_thermal_cooldown,
+)
 from clipforge.optimizer.budget import (
     calculate_budget,
     default_audio_bitrate_bps,
@@ -236,6 +243,12 @@ def _run_job_locked(
     part_path: Path | None = None
     interrupted_count = 0
 
+    # Hardware acceleration (FR-ENC-08): off by default; probe VAAPI only when requested.
+    vaapi_device: Path | None = (
+        detect_vaapi_device() if config.performance.hw_accel in ("auto", "vaapi") else None
+    )
+    vaapi_failed_fallback = False
+
     # Load existing clips for resume: skip terminal-state clips (RULE-66).
     existing_by_index: dict[int, dict[str, object]] = {}
     existing = load_job_clips(db_path, job_id)
@@ -259,13 +272,6 @@ def _run_job_locked(
                 job_state = JobState.PAUSED
                 break
 
-            # Runtime disk guard before each clip (Phase 9): pause with
-            # completed clips intact rather than filling the disk.
-            if free_bytes(output_dir) < config.output.max_size:
-                raise SystemExit(
-                    f"disk full: cannot encode clip {boundary.index + 1}; "
-                    f"completed clips left intact"
-                )
             clip_idx = boundary.index + 1
             if on_clip_start:
                 on_clip_start(clip_idx, plan.clip_count)
@@ -317,6 +323,21 @@ def _run_job_locked(
                         )
                     )
                     continue
+
+            # Runtime disk guard before each encode (Phase 9 / Phase 13): pause
+            # the job cleanly with completed clips intact and raise FatalJobError.
+            avail_bytes = free_bytes(output_dir)
+            if avail_bytes < config.output.max_size:
+                set_job_state(db_path, job_id, JobState.PAUSED)
+                raise DiskFullError(
+                    what=(
+                        f"disk full before clip {clip_idx}: "
+                        f"need at least {config.output.max_size // (1024 * 1024)} MiB, "
+                        f"have {avail_bytes // (1024 * 1024)} MiB"
+                    ),
+                    meaning="completed clips are left intact and the job has been paused",
+                    fix="free space on the output volume, then run `clipforge resume`",
+                )
 
             clip_filename = f"clip_{clip_idx:0{padding}d}.webm"
             part_path = tmp_dir / f"{clip_filename}.part"
@@ -372,6 +393,10 @@ def _run_job_locked(
             final_size = 0
             attempt_number = 0
 
+            # Thermal-aware pause before encoding (NFR-05).
+            if config.performance.thermal_pause_celsius > 0:
+                wait_for_thermal_cooldown(config.performance.thermal_pause_celsius)
+
             while True:
                 if total_encodes >= config.optimizer.max_total_encodes:
                     clip_state = ClipState.FAILED_LIMIT
@@ -398,6 +423,16 @@ def _run_job_locked(
                     else None
                 )
                 tgt_fps = degradation_state.target_fps if degradation_state.fps_halved else None
+                eff_w = scale_dims[0] if scale_dims is not None else source_w
+                eff_h = scale_dims[1] if scale_dims is not None else source_h
+                guard = apply_ram_guard(
+                    threads=config.performance.ffmpeg_threads,
+                    lag_in_frames=calculate_lag_in_frames(eff_w, eff_h),
+                    max_ram_mb=config.performance.max_ram_mb,
+                )
+                attempt_vaapi = (
+                    vaapi_device is not None and not vaapi_failed_fallback and not is_two_pass
+                )
 
                 if is_two_pass:
                     # Pass 1: Analysis pass
@@ -410,12 +445,13 @@ def _run_job_locked(
                         audio_bps=current_audio_bps,
                         profile=config.output.profile,
                         crf=current_crf,
-                        threads=config.performance.ffmpeg_threads,
+                        threads=guard.threads,
                         audio_channels_policy=config.output.audio_channels,
                         pass_number=1,
                         passlogfile=passlog_prefix,
                         scale_dimensions=scale_dims,
                         target_fps=tgt_fps,
+                        lag_in_frames=guard.lag_in_frames,
                     )
                     total_encodes += 1
                     attempt_number += 1
@@ -479,12 +515,13 @@ def _run_job_locked(
                         audio_bps=current_audio_bps,
                         profile=config.output.profile,
                         crf=current_crf,
-                        threads=config.performance.ffmpeg_threads,
+                        threads=guard.threads,
                         audio_channels_policy=config.output.audio_channels,
                         pass_number=2,
                         passlogfile=passlog_prefix,
                         scale_dimensions=scale_dims,
                         target_fps=tgt_fps,
+                        lag_in_frames=guard.lag_in_frames,
                     )
                 else:
                     cmd = build_clip_command(
@@ -496,10 +533,13 @@ def _run_job_locked(
                         audio_bps=current_audio_bps,
                         profile=config.output.profile,
                         crf=current_crf,
-                        threads=config.performance.ffmpeg_threads,
+                        threads=guard.threads,
                         audio_channels_policy=config.output.audio_channels,
                         scale_dimensions=scale_dims,
                         target_fps=tgt_fps,
+                        lag_in_frames=guard.lag_in_frames,
+                        use_vaapi=attempt_vaapi,
+                        vaapi_device=vaapi_device,
                     )
 
                 total_encodes += 1
@@ -528,6 +568,12 @@ def _run_job_locked(
                 )
 
                 if not encode_res.success:
+                    if attempt_vaapi:
+                        # Fallback to software libvpx-vp9 when VAAPI fails (FR-ENC-08).
+                        vaapi_failed_fallback = True
+                        part_path.unlink(missing_ok=True)
+                        continue
+
                     # Classify first: act only after we know what kind of
                     # failure this is (RULE-11, FR-FT-04).
                     fault = classify(encode_res.exit_code, encode_res.stderr_tail)
