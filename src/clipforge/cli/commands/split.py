@@ -326,6 +326,13 @@ def run(
             help="Number of CPU threads for FFmpeg.",
         ),
     ] = None,
+    hw_accel: Annotated[
+        str,
+        typer.Option(
+            "--hw-accel",
+            help="Hardware acceleration mode: 'off', 'auto', or 'vaapi' (default: off).",
+        ),
+    ] = "off",
     on_oversize: Annotated[
         str,
         typer.Option(
@@ -405,6 +412,13 @@ def run(
             fix="use --quality-sample with an integer of 1 or greater",
         )
 
+    if hw_accel not in ("off", "auto", "vaapi"):
+        raise UsageError(
+            what=f"invalid hw-accel mode: '{hw_accel}'",
+            meaning="hw-accel must be 'off', 'auto', or 'vaapi'",
+            fix="use --hw-accel off|auto|vaapi",
+        )
+
     if json_output and json_progress:
         raise UsageError(
             what="cannot combine --json and --json-progress",
@@ -468,6 +482,7 @@ def run(
         overrides["output.max_size"] = max_size
     if threads is not None:
         overrides["performance.ffmpeg_threads"] = threads
+    overrides["performance.hw_accel"] = hw_accel
 
     cfg = load_config(overrides=overrides)
     console = Console()
