@@ -9,7 +9,7 @@ import pytest
 
 from clipforge.encoding.builder import build_encode_command
 from clipforge.encoding.runner import run_encode
-from clipforge.encoding.verify import verify_clip
+from clipforge.encoding.verify import deep_verify_clip, verify_clip
 
 
 def _has_ffmpeg() -> bool:
@@ -91,3 +91,4 @@ def test_real_encode_and_verify(tmp_path: Path) -> None:
     assert verification.video_codec == "vp9"
     assert verification.audio_codec == "opus"
     assert len(verification.errors) == 0
+    assert deep_verify_clip(final_file).valid
