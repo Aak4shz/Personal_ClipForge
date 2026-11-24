@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -19,7 +20,7 @@ from clipforge.core.constants import (
     ExitCode,
     JobState,
 )
-from clipforge.encoding.runner import EncodeResult
+from clipforge.encoding.runner import EncodeResult, run_encode
 from clipforge.encoding.verify import verify_clip
 from clipforge.manager.scheduler import run_job
 from clipforge.planner.boundaries import calculate_boundaries
@@ -384,13 +385,12 @@ def test_acceptance_sm1_to_sm7_contract(tmp_path: Path, monkeypatch: pytest.Monk
     assert plan.clip_count == 3
 
     calls = {"count": 0}
-    real_run_encode = __import__("clipforge.encoding.runner", fromlist=["run_encode"]).run_encode
 
-    def _interrupt_on_second(**kwargs: object) -> EncodeResult:
+    def _interrupt_on_second(**kwargs: Any) -> EncodeResult:
         calls["count"] += 1
         if calls["count"] == 2 and not kwargs.get("is_analysis_pass"):
             raise KeyboardInterrupt
-        return real_run_encode(**kwargs)
+        return run_encode(**kwargs)
 
     with patch("clipforge.manager.scheduler.run_encode", side_effect=_interrupt_on_second):
         interrupted_res = run_job(
@@ -420,7 +420,7 @@ def test_acceptance_sm1_to_sm7_contract(tmp_path: Path, monkeypatch: pytest.Monk
     corrupt_out = tmp_path / "corrupt_out"
     corrupt_plan = plan_job(probe=probe, clip_duration_seconds=2.0)
 
-    def _corrupt_middle(**kwargs: object) -> EncodeResult:
+    def _corrupt_middle(**kwargs: Any) -> EncodeResult:
         part = Path(str(kwargs["output_part_path"]))
         if "clip_0002" in part.name:
             return EncodeResult(
@@ -431,7 +431,7 @@ def test_acceptance_sm1_to_sm7_contract(tmp_path: Path, monkeypatch: pytest.Monk
                 duration_seconds=0.1,
                 stderr_tail="Invalid data found when processing input",
             )
-        return real_run_encode(**kwargs)
+        return run_encode(**kwargs)
 
     with patch("clipforge.manager.scheduler.run_encode", side_effect=_corrupt_middle):
         corrupt_res = run_job(
