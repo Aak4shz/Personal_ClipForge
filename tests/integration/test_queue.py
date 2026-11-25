@@ -53,7 +53,7 @@ def test_fresh_schema_has_priority_default_zero(tmp_path: Path) -> None:
     with _connect(db_path) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
         assert "priority" in columns
-        assert schema_version(conn) == SCHEMA_VERSION == 2
+        assert schema_version(conn) == SCHEMA_VERSION == 3
 
     job_id = _make_job(db_path, tmp_path, "alpha")
     job = load_job(db_path, job_id)
@@ -91,7 +91,7 @@ def test_v1_database_gains_priority_column(tmp_path: Path) -> None:
         init_schema(conn)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
         assert "priority" in columns
-        assert schema_version(conn) == 2
+        assert schema_version(conn) == SCHEMA_VERSION
         row = conn.execute("SELECT priority FROM jobs WHERE input_path = '/old/in.mp4'").fetchone()
         assert row is not None and row[0] == 0
     finally:
@@ -213,9 +213,7 @@ def test_queue_pause_moves_queued_job_to_paused(
     assert row is not None and row["state"] == JobState.PAUSED.value
 
 
-def test_queue_pause_refuses_terminal_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_queue_pause_refuses_terminal_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = _cli_db(tmp_path, monkeypatch)
     job_id = _make_job(db_path, tmp_path, "finished")
     set_job_state(db_path, job_id, JobState.COMPLETED)
@@ -226,9 +224,7 @@ def test_queue_pause_refuses_terminal_job(
     assert "cannot pause" in result.output
 
 
-def test_queue_priority_sets_and_reorders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_queue_priority_sets_and_reorders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = _cli_db(tmp_path, monkeypatch)
     first = _make_job(db_path, tmp_path, "first")
     second = _make_job(db_path, tmp_path, "second")
@@ -241,9 +237,7 @@ def test_queue_priority_sets_and_reorders(
     assert [job["id"] for job in list_jobs(db_path)] == [second, first]
 
 
-def test_queue_resume_runs_paused_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_queue_resume_runs_paused_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = _cli_db(tmp_path, monkeypatch)
     input_file = tmp_path / "video.mp4"
     input_file.write_bytes(b"not really a video")
