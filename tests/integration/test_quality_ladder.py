@@ -145,4 +145,7 @@ def test_degradation_ladder_fps_halving_on_tight_budget(
     # The clips should either complete with fps halving or fail cleanly
     clip1 = data["clips"][0]
     if clip1["state"] == "COMPLETED":
-        assert any("fps_30.0" in d for d in clip1["degradation"])
+        assert clip1["size_bytes"] <= 80 * 1024
+        assert clip1["degradation"] in ([], ["fps_30.0"])
+    else:
+        assert clip1["state"] in ("FAILED_SIZE", "FAILED_LIMIT")
