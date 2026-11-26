@@ -24,6 +24,7 @@ from clipforge.core.config import (
 from clipforge.core.constants import ClipState, JobState
 from clipforge.encoding.runner import EncodeResult
 from clipforge.encoding.verify import ClipVerification
+from clipforge.manager.locks import JobLock
 from clipforge.optimizer.quality import QualityVerdict
 from clipforge.storage.db import _connect
 from clipforge.storage.manifest import write_manifest
@@ -137,7 +138,7 @@ def _make_job(tmp_path: Path, states: dict[int, str] | None = None) -> tuple[Pat
     }
     job_id = create_job(db_path, input_file, out_dir, {"processing": {}, "output": {}})
     for idx in (1, 2, 3):
-        insert_clip(db_path, job_id, idx, (idx - 1) * 30_000_000, 30_000_000)
+        insert_clip(db_path, job_id, idx, (idx - 1) * 10_000_000, 10_000_000)
         state = states[idx]
         if state == ClipState.COMPLETED.value:
             p = out_dir / f"clip_{idx:04d}.webm"
@@ -242,8 +243,14 @@ def test_retry_failed_resets_and_requeues(tmp_path: Path, monkeypatch: pytest.Mo
     """retry --failed resets FAILED clips to PENDING and re-runs them (FR-REP-01)."""
     input_file, out_dir, job_id, probe = _make_job(
         tmp_path,
-        {1: ClipState.COMPLETED.value, 2: ClipState.FAILED.value, 3: ClipState.FAILED.value},
+        {
+            1: ClipState.COMPLETED.value,
+            2: ClipState.FAILED_SIZE.value,
+            3: ClipState.FAILED_LIMIT.value,
+        },
     )
+    db_path = tmp_path / "clipforge" / "clipforge.db"
+    set_job_state(db_path, job_id, JobState.COMPLETED_WITH_ISSUES)
     _fake_encode(monkeypatch)
     _fake_verify_valid(monkeypatch)
     _fake_probe_module(monkeypatch, probe)
@@ -472,6 +479,71 @@ def test_verify_rebuild_from_manifest(tmp_path: Path) -> None:
     clips = load_job_clips(tmp_path / "clipforge" / "clipforge.db", job_id)
     states = {c["index"]: c["state"] for c in clips}
     assert states[2] == ClipState.COMPLETED.value
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_verify_rebuild_restores_job_without_readable_database(
+    tmp_path: Path, damaged: bool
+) -> None:
+    input_file, _ = _make_probe(tmp_path)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    db_path = tmp_path / "clipforge" / "clipforge.db"
+    if damaged:
+        db_path.parent.mkdir()
+        db_path.write_bytes(b"damaged database")
+    clip = out_dir / "clip_0001.webm"
+    clip.write_bytes(b"existing clip data")
+    write_manifest(
+        out_dir,
+        5,
+        [
+            {
+                "index": 1,
+                "state": "COMPLETED",
+                "start_us": 0,
+                "duration_us": 10_000_000,
+                "path": str(clip),
+                "size_bytes": clip.stat().st_size,
+            },
+            {"index": 2, "state": "COMPLETED", "start_us": 10_000_000, "duration_us": 10_000_000},
+        ],
+        input_path=str(input_file),
+        total_clips=2,
+    )
+
+    result = _run_cli(["verify", str(input_file), "--rebuild"], out_dir)
+    assert result.exit_code == ExitCode.SUCCESS.value, result.output
+    repaired = load_job(db_path, 5)
+    assert repaired is not None
+    assert repaired["state"] == JobState.COMPLETED_WITH_ISSUES
+    assert repaired["completed_clips"] == repaired["failed_clips"] == 1
+    rows = load_job_clips(db_path, 5)
+    assert rows[1]["state"] == ClipState.FAILED
+    assert rows[1]["start_us"] == rows[1]["duration_us"] == 10_000_000
+    assert _run_cli(["verify", str(input_file)], out_dir).exit_code == ExitCode.SUCCESS.value
+    clip.write_bytes(b"modified clip data")
+    mismatch = _run_cli(["verify", str(input_file)], out_dir)
+    assert mismatch.exit_code == ExitCode.COMPLETED_WITH_ISSUES.value
+    assert "SHA-256 mismatch" in mismatch.output
+    if damaged:
+        (backup,) = db_path.parent.glob("clipforge-corrupt-*/clipforge.db")
+        assert backup.read_bytes() == b"damaged database"
+
+
+def test_recovery_command_cannot_modify_locked_job(tmp_path: Path) -> None:
+    input_file, out_dir, job_id, _ = _make_job(tmp_path)
+    db_path = tmp_path / "clipforge" / "clipforge.db"
+    set_job_state(db_path, job_id, JobState.PAUSED)
+    update_clip_state(db_path, job_id, 2, ClipState.ENCODING)
+    with JobLock(out_dir):
+        for cmd in ("resume", "cancel"):
+            result = _run_cli([cmd, str(input_file)], out_dir)
+            assert result.exit_code == ExitCode.USAGE.value
+            assert "already running" in result.output
+    job = load_job(db_path, job_id)
+    assert job is not None and job["state"] == JobState.PAUSED
+    assert load_job_clips(db_path, job_id)[1]["state"] == ClipState.ENCODING
 
 
 # ---------------------------------------------------------------- cancel
