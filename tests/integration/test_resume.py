@@ -264,9 +264,12 @@ def test_disk_full_pause_with_completed_intact(
     )
 
     # Force free_bytes to report 0 so the runtime disk guard trips before clip 2.
+    from clipforge.monitoring.sampler import DiskFullError
+    from clipforge.storage.repo import load_job
+
     monkeypatch.setattr("clipforge.manager.scheduler.free_bytes", lambda p: 0)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(DiskFullError, match="clip 2"):
         run_job(
             plan=plan,
             probe=probe,
@@ -276,8 +279,11 @@ def test_disk_full_pause_with_completed_intact(
             job_id=job_id,
         )
 
-    # Clip 1 untouched on disk.
+    # Clip 1 untouched on disk and job paused cleanly for resume.
     assert completed_path.is_file() and completed_path.stat().st_size == 3000
+    paused_job = load_job(db_path, job_id)
+    assert paused_job is not None
+    assert paused_job["state"] == JobState.PAUSED.value
 
 
 def test_duplicate_detects_same_input_output(tmp_path: Path) -> None:
