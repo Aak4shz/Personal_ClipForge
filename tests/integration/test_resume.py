@@ -144,9 +144,9 @@ def test_interrupt_resume_zero_reencode(tmp_path: Path) -> None:
 
     job_id = create_job(db_path, input_file, out_dir, {"processing": {}, "output": {}})
     set_job_state(db_path, job_id, JobState.PROCESSING)
-    insert_clip(db_path, job_id, 1, 0, 30_000_000)
-    insert_clip(db_path, job_id, 2, 30_000_000, 30_000_000)
-    insert_clip(db_path, job_id, 3, 60_000_000, 30_000_000)
+    insert_clip(db_path, job_id, 1, 0, 10_000_000)
+    insert_clip(db_path, job_id, 2, 10_000_000, 10_000_000)
+    insert_clip(db_path, job_id, 3, 20_000_000, 10_000_000)
 
     # Clip 1 already completed on disk (simulating pre-interrupt progress).
     completed_path = out_dir / "clip_0001.webm"
@@ -206,9 +206,9 @@ def test_resume_prepare_resets_in_flight_and_missing(tmp_path: Path) -> None:
 
     job_id = create_job(db_path, input_file, out_dir, {})
     set_job_state(db_path, job_id, JobState.PROCESSING)
-    insert_clip(db_path, job_id, 1, 0, 30_000_000)
-    insert_clip(db_path, job_id, 2, 30_000_000, 30_000_000)
-    insert_clip(db_path, job_id, 3, 60_000_000, 30_000_000)
+    insert_clip(db_path, job_id, 1, 0, 10_000_000)
+    insert_clip(db_path, job_id, 2, 10_000_000, 10_000_000)
+    insert_clip(db_path, job_id, 3, 20_000_000, 10_000_000)
 
     # Clip 1: ENCODING (in-flight, crash left it). Clip 2: COMPLETED but file gone.
     # Clip 3: COMPLETED and file intact (must stay COMPLETED).
@@ -247,8 +247,8 @@ def test_disk_full_pause_with_completed_intact(
 
     job_id = create_job(db_path, input_file, out_dir, {"processing": {}, "output": {}})
     set_job_state(db_path, job_id, JobState.PROCESSING)
-    insert_clip(db_path, job_id, 1, 0, 30_000_000)
-    insert_clip(db_path, job_id, 2, 30_000_000, 30_000_000)
+    insert_clip(db_path, job_id, 1, 0, 10_000_000)
+    insert_clip(db_path, job_id, 2, 10_000_000, 10_000_000)
 
     # Clip 1 completed on disk already.
     completed_path = out_dir / "clip_0001.webm"
