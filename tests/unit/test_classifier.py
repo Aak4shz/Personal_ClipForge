@@ -11,7 +11,7 @@ import pytest
 from clipforge.manager.classifier import Fault, FaultClass, classify
 
 
-def _samples() -> list[tuple[str, str, str]]:
+def _samples() -> list[tuple[str, str, bool]]:
     """(stderr sample, expected class, expected retryable)."""
     return [
         # Transient: killed by signal / timeout / disk full
