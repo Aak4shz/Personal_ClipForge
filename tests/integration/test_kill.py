@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from clipforge.core.config import ClipForgeConfig
 from clipforge.encoding.runner import EncodeResult
+from clipforge.encoding.verify import ClipVerification
 from clipforge.manager.scheduler import run_job
+from clipforge.optimizer.quality import QualityVerdict
 from clipforge.planner.plan import plan_job
-from clipforge.probe.metadata import normalize
+from clipforge.probe.metadata import ProbeData, normalize
 
 
 def _has_ffmpeg_and_ffprobe() -> bool:
@@ -27,7 +30,7 @@ def _has_ffmpeg_and_ffprobe() -> bool:
         return False
 
 
-def _make_probe(tmp_path: Path):
+def _make_probe(tmp_path: Path) -> tuple[Path, ProbeData]:
     input_file = tmp_path / "dummy.mp4"
     input_file.write_bytes(b"dummy")
     raw = {
@@ -79,9 +82,9 @@ def _transient_then_success(monkeypatch: pytest.MonkeyPatch) -> None:
     """First encode is killed (exit 137, transient), second succeeds."""
     calls = {"n": 0}
 
-    def fake_run_encode(*args, **kwargs):
+    def fake_run_encode(*args: Any, **kwargs: Any) -> EncodeResult:
         calls["n"] += 1
-        out_path = kwargs.get("output_part_path")
+        out_path: Path | None = kwargs.get("output_part_path")
         if calls["n"] == 1:
             return EncodeResult(
                 output_path=out_path or Path("x.part"),
@@ -109,9 +112,7 @@ def _transient_then_success(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _verify_valid(monkeypatch: pytest.MonkeyPatch) -> None:
-    from clipforge.encoding.verify import ClipVerification
-
-    def fake_verify(clip_path, **kwargs):
+    def fake_verify(clip_path: Path, **kwargs: Any) -> ClipVerification:
         return ClipVerification(
             path=Path(str(clip_path)),
             valid=True,
@@ -129,9 +130,7 @@ def _verify_valid(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _quality_passed(monkeypatch: pytest.MonkeyPatch) -> None:
-    from clipforge.optimizer.quality import QualityVerdict
-
-    def fake_gate(*args, **kwargs):
+    def fake_gate(*args: Any, **kwargs: Any) -> QualityVerdict:
         return QualityVerdict(
             passed=True,
             metric="ssim",
