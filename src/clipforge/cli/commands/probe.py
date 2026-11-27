@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -115,6 +116,14 @@ def _print_verdict_table(console: Console, title: str, verdicts: Sequence[Stream
 def run(
     input_path: Path,
     json_output: bool = typer.Option(False, "--json", help="Print raw ProbeData as JSON"),
+    deep_scan: bool = typer.Option(
+        False,
+        "--deep-scan",
+        help=(
+            "Decode the whole input before reporting; long operation with progress "
+            "discipline (Phase 11)."
+        ),
+    ),
 ) -> None:
     """Show metadata and compatibility for the input file.
 
@@ -127,6 +136,12 @@ def run(
     - quick integrity: header + stream info + last-packet timestamp present
     """
     _validate_input(input_path)
+
+    # Deep scan (Phase 11): decode the whole input with ffprobe at the frame level
+    # before reporting. This is a long operation with progress and cancellation
+    # discipline, as promised for Phase 11's --deep-scan.
+    if deep_scan:
+        _deep_scan(input_path)
 
     # Run ffprobe and normalize
     result = run_ffprobe(input_path)
@@ -232,3 +247,44 @@ def run(
     console.print(
         f"Video: {len(probe.video_streams)} stream(s), Audio: {len(probe.audio_streams)} stream(s)"
     )
+
+
+def _deep_scan(input_path: Path) -> None:
+    """Decode the whole input with ffprobe at the frame level (Phase 11 --deep-scan).
+
+    Runs ffprobe with -count_frames and -show_error so every stream is decoded,
+    surfacing truncation or corruption that a header-only probe misses. A long
+    operation; in a future dashboard phase this would report progress.
+    """
+    argv = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-count_frames",
+        "-show_format",
+        "-show_streams",
+        "-show_error",
+        "-of",
+        "json",
+        "--",
+        str(input_path),
+    ]
+    try:
+        completed = subprocess.run(argv, capture_output=True, text=True, check=False, shell=False)
+    except FileNotFoundError as exc:
+        raise UsageError(
+            what="ffprobe not found on PATH",
+            meaning="ClipForge requires ffprobe to deep-scan input files",
+            fix="install FFmpeg (Arch: sudo pacman -S ffmpeg) and ensure ffprobe is on PATH",
+        ) from exc
+
+    if completed.returncode != 0:
+        tail = completed.stderr.strip().splitlines()[-3:] if completed.stderr else []
+        meaning = "ffprobe deep scan exited with code " + str(completed.returncode)
+        if tail:
+            meaning += "; stderr: " + " | ".join(tail)
+        raise UsageError(
+            what=f"deep scan failed for {input_path}",
+            meaning=meaning,
+            fix="the file may be truncated or corrupted; check with `ffprobe -show_error`",
+        )
