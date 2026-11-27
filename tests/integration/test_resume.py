@@ -94,7 +94,10 @@ def _make_probe(tmp_path: Path) -> tuple[Path, ProbeData]:
 def _make_config(tmp_path: Path) -> ClipForgeConfig:
     config = ClipForgeConfig(
         optimizer=OptimizerConfig(
-            crf_start=32, crf_max=51, max_total_encodes=4, size_attempts=2,
+            crf_start=32,
+            crf_max=51,
+            max_total_encodes=4,
+            size_attempts=2,
             two_pass_fallback=True,
         ),
         fault_tolerance=FaultToleranceConfig(
@@ -112,7 +115,11 @@ def _run_job(tmp_path: Path, db_path: Path) -> tuple[Path, Path]:
     config.paths.database = db_path
     output_dir = tmp_path / "out"
     run_job(
-        plan=plan, probe=probe, config=config, output_dir=output_dir, db_path=db_path,
+        plan=plan,
+        probe=probe,
+        config=config,
+        output_dir=output_dir,
+        db_path=db_path,
     )
     return input_file, output_dir
 
@@ -135,9 +142,7 @@ def test_interrupt_resume_zero_reencode(tmp_path: Path) -> None:
     config = _make_config(tmp_path)
     config.paths.database = db_path
 
-    job_id = create_job(
-        db_path, input_file, out_dir, {"processing": {}, "output": {}}
-    )
+    job_id = create_job(db_path, input_file, out_dir, {"processing": {}, "output": {}})
     set_job_state(db_path, job_id, JobState.PROCESSING)
     insert_clip(db_path, job_id, 1, 0, 30_000_000)
     insert_clip(db_path, job_id, 2, 30_000_000, 30_000_000)
@@ -218,7 +223,7 @@ def test_resume_prepare_resets_in_flight_and_missing(tmp_path: Path) -> None:
 
     _job_id, pending = prepare_resume(db_path, input_file, out_dir)
 
-    pending_indices = sorted(c["index"] for c in pending)
+    pending_indices = sorted(cast(int, c["index"]) for c in pending)
     assert pending_indices == [1, 2], f"clips 1 and 2 reset to PENDING, got {pending_indices}"
     clips = load_job_clips(db_path, job_id)
     states = {c["index"]: c["state"] for c in clips}
