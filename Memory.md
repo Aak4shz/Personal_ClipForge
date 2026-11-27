@@ -7,7 +7,7 @@
 | **Maintainer** | Whoever is working: Aakash or any agent |
 | **Repo** | `/home/aakash/Code/Personal_ClipForge` |
 | **Remote** | `https://github.com/Aak4shz/Personal_ClipForge.git` |
-| **Last updated** | 2026-11-26 |
+| **Last updated** | 2026-11-28 |
 
 **Start every session on this project by reading this file.** It is the fastest map of where things stand, and it is written to be read by the next session, the next model, or the next agent with no other context. Everything here is kept current on purpose; trust it, and keep it that way by updating it as you work.
 
@@ -63,23 +63,37 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done |
-| Current phase | Phase 10 (Fault tolerance), done |
-| Next action | Phase 11 (Recovery commands): retry, reprocess, verify, cancel |
+| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done |
+| Current phase | Phase 11 (Recovery commands), done |
+| Next action | Phase 12 (Batch, queue, dashboard) |
 | Blockers | None |
-| Last session | 2026-11-28: completed Phase 10 per the Phase 10 build table:
-- `manager/classifier.py`: classifies every FFmpeg failure into one of four classes per FR-FT-04 (tunable/transient/permanent_clip/fatal_job); exit codes 137/143 are transient; permanent clip patterns (corrupt/truncated/invalid codec) never retried per RULE-14; fatal patterns (ffmpeg missing/permission denied) stop the job
-- `manager/retry.py`: RetryBudget enforces RULE-15 caps — 3 fault retries, 4 size attempts, 8 total encodes — fixed 2/5/10 s delay schedule via next_fault_delay(); record_fault/record_size/record_encode helpers
-- `manager/watchdog.py`: ProgressWatchdog stall detection per FR-FT-08 (tick on each progress frame; stalled after stall_seconds)
-- `encoding/runner.py`: integrated stall detection into run_encode polling loop (replaces blocking proc.wait); kill ladder on stall
-- `manager/scheduler.py`: encode-failure path now classifies via classify() before acting (RULE-11); never retries permanent/fatal errors (RULE-14); transient retries within caps (RULE-15)
-- tests: tests/unit/test_classifier.py, tests/unit/test_counters.py, tests/unit/test_watchdog.py, tests/integration/test_kill.py, tests/integration/test_corrupt_region.py
-evidence: pytest 217 passed; mypy --strict 0 issues in 65 files; ruff check clean |
-| Coding session plan | Phase 10: fault tolerance — complete |
+| Last session | 2026-11-28: completed Phase 11 per the Phase 11 build table:
+- `cli/commands/retry.py`: re-runs failed (`--failed`) and/or review (`--needs-review --profile <p>`) clips, leaving completed clips untouched (RULE-66); input fingerprint check (RULE-26); exits with status matching JobResult
+- `cli/commands/reprocess.py`: selective re-encode of clips by index (`--clip N` or `--clips A-B`); completed clips require `--force` guard (RULE-66); safe-replaces via verified `.part`; appends attempt row with type="reprocess" (RULE-24)
+- `cli/commands/verify.py`: 3-way reconciliation comparing manifest.json, SQLite database, and on-disk files in a rich table; `--deep` runs full decode pass on completed clips; `--rebuild` repairs damaged clip rows from manifest and disk reality
+- `cli/commands/cancel.py`: transitions jobs in PAUSED/INTERRUPTED states to CANCELLED; refuses terminal jobs; leaves existing clips intact on disk
+- `cli/commands/probe.py`: added `--deep-scan` flag running frame-level decode to detect corrupt/truncated streams
+- `tests/integration/test_recovery.py`: 15 integration tests covering all recovery commands, flags, edge cases, and safety guards
+evidence: pytest 232 passed; mypy --strict 0 issues in 65 files; ruff check clean |
+| Coding session plan | Phase 11: recovery commands — complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-11-28 · Phase 11, Recovery commands
+
+what: completed Phase 11 per the Phase 11 build table:
+- `cli/commands/retry.py`: re-runs failed (`--failed`) and/or review (`--needs-review --profile <p>`) clips, leaving completed clips untouched (RULE-66); input fingerprint check (RULE-26); exits with status matching JobResult
+- `cli/commands/reprocess.py`: selective re-encode of clips by index (`--clip N` or `--clips A-B`); completed clips require `--force` guard (RULE-66); safe-replaces via verified `.part`; appends attempt row with type="reprocess" (RULE-24)
+- `cli/commands/verify.py`: 3-way reconciliation comparing manifest.json, SQLite database, and on-disk files in a rich table; `--deep` runs full decode pass on completed clips; `--rebuild` repairs damaged clip rows from manifest and disk reality
+- `cli/commands/cancel.py`: transitions jobs in PAUSED/INTERRUPTED states to CANCELLED; refuses terminal jobs; leaves existing clips intact on disk
+- `cli/commands/probe.py`: added `--deep-scan` flag running frame-level decode to detect corrupt/truncated streams
+- `tests/integration/test_recovery.py`: 15 integration tests covering all recovery commands, flags, edge cases, and safety guards
+
+evidence: pytest 232 passed; mypy --strict 0 issues in 65 files; ruff check clean
+
+next: Phase 12 (Batch, queue, dashboard) — batch splitting, queue processing, and Rich live dashboard per Phases.md.
 
 ### 2026-11-28 · Phase 10, Fault tolerance
 
@@ -189,15 +203,15 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 |---|---|---|---|
 | 1 | Foundation | done (2026-11-14) | 2026-11-14 |
 | 2 | Probe | done (2026-11-18) | 2026-11-18 |
-| 3 | Plan and dry-run | not started | |
-| 4 | Encode engine | not started | |
-| 5 | MVP full run | not started | |
-| 6 | Smart size control | not started | |
-| 7 | Quality gates and ladder | not started | |
-| 8 | Persistence | not started | |
+| 3 | Plan and dry-run | done (2026-11-19) | 2026-11-19 |
+| 4 | Encode engine | done (2026-11-20) | 2026-11-20 |
+| 5 | MVP full run | done (2026-11-20) | 2026-11-20 |
+| 6 | Smart size control | done (2026-11-22) | 2026-11-22 |
+| 7 | Quality gates and ladder | done (2026-11-25) | 2026-11-25 |
+| 8 | Persistence | done (2026-11-25) | 2026-11-25 |
 | 9 | Resume and recovery | done (2026-11-26) | 2026-11-26 |
 | 10 | Fault tolerance | done (2026-11-28) | 2026-11-28 |
-| 11 | Recovery commands | not started | |
+| 11 | Recovery commands | done (2026-11-28) | 2026-11-28 |
 | 12 | Batch, queue, dashboard | not started | |
 | 13 | Performance and diagnostics | not started | |
 | 14 | Hardening | not started | |
@@ -212,9 +226,9 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 10 (Fault tolerance) done; 11 (Recovery commands) not started |
+| Phase | 11 (Recovery commands) done; 12 (Batch, queue, dashboard) not started |
 | Files in flight | none |
-| In-flight detail | Phase 10 complete and verified (217 tests pass, ruff/mypy clean). Ready for Phase 11: retry, reprocess, verify, cancel commands per Phases.md. |
+| In-flight detail | Phase 11 complete and verified (232 tests pass, ruff/mypy clean). Ready for Phase 12: batch, queue, dashboard commands per Phases.md. |
 | Claimed at | 2026-11-28 |
 
 ## 6. Decisions log
