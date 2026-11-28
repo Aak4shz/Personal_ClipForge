@@ -109,6 +109,7 @@ def run_encode(
                 frame = parse_progress_chunk(chunk)
                 if frame:
                     last_frames.append(frame)
+                    stall.tick()
                     if on_progress:
                         on_progress(frame)
                 chunk = []
@@ -121,21 +122,28 @@ def run_encode(
 
     t_out = threading.Thread(target=_read_stdout, daemon=True)
     t_err = threading.Thread(target=_read_stderr, daemon=True)
+    from clipforge.manager.watchdog import ProgressWatchdog
+
+    stall = ProgressWatchdog(stall_seconds=effective_timeout)
     t_out.start()
     t_err.start()
-
     try:
-        proc.wait(timeout=effective_timeout)
-    except subprocess.TimeoutExpired:
-        is_timeout = True
-        # Kill ladder step 1: SIGTERM to process group, wait up to 5s
-        _kill_process_group(proc, signal.SIGTERM)
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            # Kill ladder step 2: SIGKILL after 5s
-            _kill_process_group(proc, signal.SIGKILL)
-            proc.wait()
+        # Poll for completion instead of blocking: tick the watchdog whenever
+        # a progress frame arrives, and treat a stall as a timeout so a dead
+        # FFmpeg does not hang the whole job (FR-FT-07 / FR-FT-08).
+        while True:
+            if proc.poll() is not None:
+                break
+            if stall.is_stalled():
+                is_timeout = True
+                _kill_process_group(proc, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    _kill_process_group(proc, signal.SIGKILL)
+                    proc.wait()
+                break
+            time.sleep(0.2)
     except KeyboardInterrupt:
         # Graceful interrupt (Phase 9): kill the FFmpeg process group so a
         # Ctrl+C doesn't orphan an encode, then re-raise for the caller.
