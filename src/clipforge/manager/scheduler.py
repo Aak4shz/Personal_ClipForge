@@ -18,6 +18,7 @@ from typing import cast
 
 from clipforge.core.config import ClipForgeConfig
 from clipforge.core.constants import (
+    MAX_FAULT_RETRIES,
     TARGET_CLIP_SIZE_BYTES,
     ClipState,
     ExitCode,
@@ -27,6 +28,7 @@ from clipforge.encoding.builder import build_clip_command
 from clipforge.encoding.progress import ProgressFrame
 from clipforge.encoding.runner import run_encode
 from clipforge.encoding.verify import verify_clip
+from clipforge.manager.classifier import classify
 from clipforge.manager.locks import JobLock
 from clipforge.monitoring.sampler import assert_disk_fit, free_bytes
 from clipforge.optimizer.budget import (
@@ -518,8 +520,20 @@ def _run_job_locked(
                 )
 
                 if not encode_res.success:
+                    # Classify first: act only after we know what kind of
+                    # failure this is (RULE-11, FR-FT-04).
+                    fault = classify(encode_res.exit_code, encode_res.stderr_tail)
+                    if not fault.retryable:
+                        # Permanent clip error or fatal job error: never retry
+                        # (RULE-14). Permanent clips mark FAILED and the job
+                        # continues; fatal errors propagate to stop the job.
+                        clip_state = ClipState.FAILED
+                        error_msg = f"encode failed: {fault.meaning}"
+                        part_path.unlink(missing_ok=True)
+                        break
                     if (
                         fault_retries < config.fault_tolerance.fault_retries
+                        and fault_retries < MAX_FAULT_RETRIES
                         and total_encodes < config.optimizer.max_total_encodes
                     ):
                         fault_retries += 1
