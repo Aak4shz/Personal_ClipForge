@@ -63,23 +63,37 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done |
-| Current phase | Phase 9 (Resume and recovery), done |
-| Next action | Phase 10 (Fault tolerance): classifier, counter wiring, retry schedule, watchdog integration, corruption handling |
+| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done |
+| Current phase | Phase 10 (Fault tolerance), done |
+| Next action | Phase 11 (Recovery commands): retry, reprocess, verify, cancel |
 | Blockers | None |
-| Last session | 2026-11-26: completed Phase 9 per the Phase 9 build table:
-- `manager/scheduler.py`: graceful interrupt (first Ctrl+C cleans the active encode and removes orphan `.part`/passlog files, second Ctrl+C exits 130 immediately); resume path skips terminal-state clips without re-encoding (RULE-66), reconstructs their ClipResult from DB rows, and leaves completed clips' files untouched; existing clip rows not re-inserted on resume; `run_job` split into `run_job()` + `_run_job_locked()` with `JobLock(output_dir)` held for the job body; pre-flight `assert_disk_fit` plus runtime `free_bytes()` check before every clip
-- `manager/recovery.py`: `prepare_resume(db_path, input_path, output_dir)` — loads job row, re-opens it PROCESSING, resets ENCODING/VERIFYING/RETRYING clips to PENDING, re-PENDING clips whose output file vanished, returns job id + pending clips in index order; `fingerprint_file()` SHA-256 of whole input
-- `cli/commands/resume.py`: `run()` command — validates input, duplicate detection via `job_exists`, fingerprint guard (RULE-26) refusing modified input, `prepare_resume`, then runs `run_job` with `job_id`; handles `--deep-verify`; exit codes per `JobResult` state
-- `manager/locks.py`: `JobLock` flock per output folder; `JobLockedError(message, meaning, fix)`; `duplicate_detected()` delegates to `job_exists`
-- `monitoring/sampler.py`: `DiskFullError(message, meaning, fix)`, `estimate_needed_bytes`, `free_bytes`, `assert_disk_fit`
-- tests: `tests/integration/test_resume.py` (interrupt resume zero re-encode, prepare resets in-flight/missing, disk full pause with completed intact, duplicate same input/output, fingerprint refused on modified input), `tests/integration/test_diskfull.py`, `tests/integration/test_duplicate.py` (JobLock acquire/release, second process fails, duplicate_detected found/none, fingerprint returns size+sha)
-evidence: pytest 186 passed; mypy --strict 0 issues in 62 files; ruff check clean |
-| Coding session plan | Phase 9: resume and recovery |
+| Last session | 2026-11-28: completed Phase 10 per the Phase 10 build table:
+- `manager/classifier.py`: classifies every FFmpeg failure into one of four classes per FR-FT-04 (tunable/transient/permanent_clip/fatal_job); exit codes 137/143 are transient; permanent clip patterns (corrupt/truncated/invalid codec) never retried per RULE-14; fatal patterns (ffmpeg missing/permission denied) stop the job
+- `manager/retry.py`: RetryBudget enforces RULE-15 caps — 3 fault retries, 4 size attempts, 8 total encodes — fixed 2/5/10 s delay schedule via next_fault_delay(); record_fault/record_size/record_encode helpers
+- `manager/watchdog.py`: ProgressWatchdog stall detection per FR-FT-08 (tick on each progress frame; stalled after stall_seconds)
+- `encoding/runner.py`: integrated stall detection into run_encode polling loop (replaces blocking proc.wait); kill ladder on stall
+- `manager/scheduler.py`: encode-failure path now classifies via classify() before acting (RULE-11); never retries permanent/fatal errors (RULE-14); transient retries within caps (RULE-15)
+- tests: tests/unit/test_classifier.py, tests/unit/test_counters.py, tests/unit/test_watchdog.py, tests/integration/test_kill.py, tests/integration/test_corrupt_region.py
+evidence: pytest 217 passed; mypy --strict 0 issues in 65 files; ruff check clean |
+| Coding session plan | Phase 10: fault tolerance — complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-11-28 · Phase 10, Fault tolerance
+
+what: completed Phase 10 per the Phase 10 build table:
+- `manager/classifier.py`: classifies every FFmpeg failure into one of four classes per FR-FT-04 (tunable/transient/permanent_clip/fatal_job); exit codes 137/143 are transient; permanent clip patterns (corrupt/truncated/invalid codec) never retried per RULE-14; fatal patterns (ffmpeg missing/permission denied) stop the job
+- `manager/retry.py`: RetryBudget enforces RULE-15 caps — 3 fault retries, 4 size attempts, 8 total encodes — fixed 2/5/10 s delay schedule via next_fault_delay(); record_fault/record_size/record_encode helpers
+- `manager/watchdog.py`: ProgressWatchdog stall detection per FR-FT-08 (tick on each progress frame; stalled after stall_seconds)
+- `encoding/runner.py`: integrated stall detection into run_encode polling loop (replaces blocking proc.wait); kill ladder on stall
+- `manager/scheduler.py`: encode-failure path now classifies via classify() before acting (RULE-11); never retries permanent/fatal errors (RULE-14); transient retries within caps (RULE-15)
+- tests: tests/unit/test_classifier.py, tests/unit/test_counters.py, tests/unit/test_watchdog.py, tests/integration/test_kill.py, tests/integration/test_corrupt_region.py
+
+evidence: pytest 217 passed; mypy --strict 0 issues in 65 files; ruff check clean
+
+next: Phase 11 (Recovery commands) — retry, reprocess, verify, cancel per Phases.md.
 
 ### 2026-11-26 · Phase 9, Resume and recovery
 
@@ -182,7 +196,7 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 | 7 | Quality gates and ladder | not started | |
 | 8 | Persistence | not started | |
 | 9 | Resume and recovery | done (2026-11-26) | 2026-11-26 |
-| 10 | Fault tolerance | not started | |
+| 10 | Fault tolerance | done (2026-11-28) | 2026-11-28 |
 | 11 | Recovery commands | not started | |
 | 12 | Batch, queue, dashboard | not started | |
 | 13 | Performance and diagnostics | not started | |
@@ -198,10 +212,10 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 9 (Resume and recovery) |
+| Phase | 10 (Fault tolerance) done; 11 (Recovery commands) not started |
 | Files in flight | none |
-| In-flight detail | Phase 9 complete and verified; cleared for Phase 10 |
-| Claimed at | 2026-11-26 |
+| In-flight detail | Phase 10 complete and verified (217 tests pass, ruff/mypy clean). Ready for Phase 11: retry, reprocess, verify, cancel commands per Phases.md. |
+| Claimed at | 2026-11-28 |
 
 ## 6. Decisions log
 
