@@ -574,7 +574,7 @@ Keep a running log at the bottom of this file: phase number, date, what passed, 
 
 ---
 
-**Current status:** Phase 9 done 2026-11-26. Next action: Phase 10, Fault tolerance.
+**Current status:** Phase 10 done 2026-11-28. Next action: Phase 11, Recovery commands.
 
 | Phase | Date | Result | Notes |
 |---|---|---|---|
@@ -587,7 +587,7 @@ Keep a running log at the bottom of this file: phase number, date, what passed, 
 | 7 | 2026-11-25 | done | Quality gates and ladder: Tier 0 verification (WebM/VP9/Opus, resolution, duration within 1-frame tolerance), Tier 1 SSIM/PSNR filter passes with sampling (--quality-sample), Tier 2 VMAF with fallback, degradation ladder (--on-oversize fail/fps/downscale/both) halving >=48 fps or downscaling preserving aspect, under-use recovery at crf-4, NEEDS_REVIEW marking without file deletion (RULE-45/74) with COMPLETED_WITH_ISSUES exit 1; 26 new tests (164 total passing); mypy strict, ruff clean |
 | 8 | 2026-11-25 | done | Persistence: SQLite WAL storage (db.py), schema versioning via PRAGMA user_version (schema.py), repository layer (repo.py) with jobs/clips/attempts/events tables, state machine validation in core/constants.py, scheduler rewrite to database-backed run_job with RULE-22 transaction rule (DB commit before filesystem mutation), manifest.json written atomically after every clip, fingerprint utils, init_schema migration path, crash recovery via reset_in_flight_clips; 9 new persistence integration tests (173 total passing); mypy strict, ruff clean |
 | 9 | 2026-11-26 | done | Resume and recovery: graceful interrupt (first Ctrl+C cleans active encode, second exits 130), resume command (cli/commands/resume.py) and recovery module (manager/recovery.py) — load job, fingerprint guard (RULE-26), quick-verify completed clips, reset missing/in-flight clips to PENDING (completed stay untouched per RULE-66), FAILED clips stay out; flock per output folder in manager/locks.py; duplicate detection via same input+output+config; pre-flight disk guard (monitoring/sampler.py assert_disk_fit) plus runtime free_bytes check before each clip; --deep-verify option honored; 20 new integration tests across test_resume.py, test_diskfull.py, test_duplicate.py (186 total passing); mypy strict, ruff clean |
-| 10 | - | not started | |
+| 10 | 2026-11-28 | done | Fault tolerance: classifier (manager/classifier.py) maps exit codes/stderr to four classes per FR-FT-04 (tunable/transient/permanent_clip/fatal_job); retry budget (manager/retry.py) enforces RULE-15 caps — 3 fault retries, 4 size attempts, 8 total encodes — with 2/5/10 s delay schedule; watchdog (manager/watchdog.py) stall detection per FR-FT-08 integrated into encoding/runner.py polling loop; scheduler encode-failure path classifies first (RULE-11), never retries permanent/fatal (RULE-14), retries transient within caps (RULE-15); 12 new tests (test_classifier.py, test_counters.py, test_watchdog.py, test_kill.py, test_corrupt_region.py); 217 total passing; mypy strict, ruff clean |
 | 11 | - | not started | |
 | 12 | - | not started | |
 | 13 | - | not started | |
