@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Collection
 from pathlib import Path
 
 from clipforge.core.constants import ClipState, JobState
@@ -53,7 +54,7 @@ def load_job(db_path: Path, job_id: int) -> dict[str, object] | None:
         row = conn.execute(
             """
             SELECT id, input_path, output_dir, state, total_clips,
-                   completed_clips, failed_clips, review_clips,
+                   completed_clips, failed_clips, review_clips, priority,
                    config_snapshot, created_at, updated_at
             FROM jobs WHERE id = ?
             """,
@@ -70,10 +71,58 @@ def load_job(db_path: Path, job_id: int) -> dict[str, object] | None:
         "completed_clips": row[5],
         "failed_clips": row[6],
         "review_clips": row[7],
-        "config_snapshot": json.loads(row[8]),
-        "created_at": row[9],
-        "updated_at": row[10],
+        "priority": row[8],
+        "config_snapshot": json.loads(row[9]),
+        "created_at": row[10],
+        "updated_at": row[11],
     }
+
+
+def list_jobs(
+    db_path: Path,
+    states: Collection[str] | None = None,
+) -> list[dict[str, object]]:
+    """List jobs ordered by priority (high first), then creation order."""
+    query = """
+        SELECT id, input_path, output_dir, state, total_clips,
+               completed_clips, failed_clips, review_clips, priority,
+               config_snapshot, created_at, updated_at
+        FROM jobs
+    """
+    params: list[object] = []
+    if states:
+        placeholders = ",".join("?" for _ in states)
+        query += f" WHERE state IN ({placeholders})"
+        params.extend(states)
+    query += " ORDER BY priority DESC, created_at ASC, id ASC"
+    with connect(db_path) as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [
+        {
+            "id": r[0],
+            "input_path": r[1],
+            "output_dir": r[2],
+            "state": r[3],
+            "total_clips": r[4],
+            "completed_clips": r[5],
+            "failed_clips": r[6],
+            "review_clips": r[7],
+            "priority": r[8],
+            "config_snapshot": json.loads(r[9]),
+            "created_at": r[10],
+            "updated_at": r[11],
+        }
+        for r in rows
+    ]
+
+
+def set_job_priority(db_path: Path, job_id: int, priority: int) -> None:
+    """Set a job's queue priority and bump updated_at."""
+    with connect(db_path) as conn:
+        conn.execute(
+            "UPDATE jobs SET priority = ?, updated_at = ? WHERE id = ?",
+            (priority, _now(), job_id),
+        )
 
 
 def set_job_state(db_path: Path, job_id: int, state: JobState) -> None:
