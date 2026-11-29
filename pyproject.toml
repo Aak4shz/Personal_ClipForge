@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "clipforge"
+name = "personal-clipforge"
 dynamic = ["version"]
 description = "Offline CLI that splits local videos into verified 10-second WebM clips, each under a hard 4 MiB ceiling"
 readme = "README.md"
@@ -45,7 +45,7 @@ dev = [
 ]
 
 [project.scripts]
-clipforge = "clipforge.cli.main:run"
+psclip = "clipforge.cli.main:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
