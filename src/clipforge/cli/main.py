@@ -74,7 +74,7 @@ def _wrap_command(cmd_func: Callable[..., Any]) -> Callable[..., Any]:
 
 def _version_callback(value: bool) -> None:
     if value:
-        typer.echo(f"clipforge {__version__}")
+        typer.echo(f"psclip {__version__}")
         raise typer.Exit
 
 
