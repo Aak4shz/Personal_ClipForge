@@ -30,6 +30,7 @@ from clipforge.encoding.runner import run_encode
 from clipforge.encoding.verify import verify_clip
 from clipforge.manager.classifier import classify
 from clipforge.manager.locks import JobLock
+from clipforge.monitoring.counters import assert_counter_invariant
 from clipforge.monitoring.sampler import assert_disk_fit, free_bytes
 from clipforge.optimizer.budget import (
     calculate_budget,
@@ -251,6 +252,13 @@ def _run_job_locked(
 
     try:
         for boundary in plan.boundaries:
+            # Cooperative pause (Phase 12): a queue pause flips the job row to
+            # PAUSED; the active clip finishes, the rest stay pending.
+            current_job = load_job(db_path, job_id)
+            if current_job is not None and current_job["state"] == JobState.PAUSED.value:
+                job_state = JobState.PAUSED
+                break
+
             # Runtime disk guard before each clip (Phase 9): pause with
             # completed clips intact rather than filling the disk.
             if free_bytes(output_dir) < config.output.max_size:
@@ -762,6 +770,16 @@ def _run_job_locked(
                 if c.state in (ClipState.FAILED, ClipState.FAILED_SIZE, ClipState.FAILED_LIMIT)
             )
             review_n = sum(1 for c in clip_results if c.state == ClipState.NEEDS_REVIEW)
+            pending_n = plan.clip_count - completed_n - failed_n - review_n
+            if pending_n < 0:
+                raise RuntimeError(
+                    "counter invariant violated: "
+                    f"completed={completed_n} failed={failed_n} review={review_n} "
+                    f"exceeds total={plan.clip_count}"
+                )
+            assert_counter_invariant(
+                plan.clip_count, completed_n, 0, pending_n, failed_n, review_n
+            )
             set_job_counts(db_path, job_id, plan.clip_count, completed_n, failed_n, review_n)
 
             clip_record = {
@@ -809,13 +827,16 @@ def _run_job_locked(
     )
     review = sum(1 for c in clip_results if c.state == ClipState.NEEDS_REVIEW)
 
-    if job_state != JobState.INTERRUPTED:
+    if job_state not in (JobState.INTERRUPTED, JobState.PAUSED):
         if failed > 0 or review > 0:
             job_state = (
                 JobState.COMPLETED_WITH_ISSUES if (completed > 0 or review > 0) else JobState.FAILED
             )
         else:
             job_state = JobState.COMPLETED
+
+    pending_final = plan.clip_count - completed - failed - review
+    assert_counter_invariant(plan.clip_count, completed, 0, pending_final, failed, review)
 
     # Commit final job state to the database
     set_job_state(db_path, job_id, job_state)
