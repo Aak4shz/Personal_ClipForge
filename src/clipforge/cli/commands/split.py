@@ -18,12 +18,12 @@ from clipforge.core.config import load_config
 from clipforge.core.constants import (
     MAX_CLIP_SIZE_BYTES,
     TARGET_CLIP_SIZE_BYTES,
-    ClipState,
     ExitCode,
     JobState,
 )
 from clipforge.core.errors import UsageError
 from clipforge.manager.scheduler import ClipResult, run_job
+from clipforge.monitoring.dashboard import Dashboard
 from clipforge.planner.plan import JobPlan, plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
@@ -354,6 +354,20 @@ def run(
             help="Output the job plan or execution summary as JSON.",
         ),
     ] = False,
+    no_dashboard: Annotated[
+        bool,
+        typer.Option(
+            "--no-dashboard",
+            help="Use plain log lines instead of the live dashboard.",
+        ),
+    ] = False,
+    json_progress: Annotated[
+        bool,
+        typer.Option(
+            "--json-progress",
+            help="Emit machine-readable progress as JSON lines.",
+        ),
+    ] = False,
 ) -> None:
     """Plan or run a split into capped clips (Phase 3, Phase 5, Phase 7)."""
     if tail not in ("merge_into_previous", "keep", "drop"):
@@ -389,6 +403,13 @@ def run(
             what=f"invalid quality sample interval: {quality_sample}",
             meaning="quality sample interval must be >= 1",
             fix="use --quality-sample with an integer of 1 or greater",
+        )
+
+    if json_output and json_progress:
+        raise UsageError(
+            what="cannot combine --json and --json-progress",
+            meaning="both write JSON to stdout, so their output would interleave",
+            fix="use --json for the final summary or --json-progress for live events",
         )
 
     _validate_input_file(input_path)
@@ -451,35 +472,43 @@ def run(
     cfg = load_config(overrides=overrides)
     console = Console()
 
-    if not json_output:
+    if not json_output and not json_progress:
         console.print(f"[bold cyan]ClipForge Split[/bold cyan]: {input_path.name}")
         console.print(
             f"Target: [green]{out_dir}[/green] ({plan.clip_count} clips @ "
             f"~{plan.clip_duration_us / 1_000_000:.1f} s, profile={profile})\n"
         )
 
-    def _on_clip_start(idx: int, total: int) -> None:
-        if not json_output:
-            console.print(f"  Encoding clip {idx}/{total}...", end="\r")
+    dashboard = Dashboard(
+        console,
+        total_clips=plan.clip_count,
+        enabled=not json_output,
+        json_progress=json_progress,
+        no_dashboard=no_dashboard,
+        clip_duration_seconds=duration,
+        max_size_bytes=cfg.output.max_size,
+        output_dir=out_dir,
+    )
+    dashboard.start()
 
     def _on_clip_done(res: ClipResult) -> None:
-        if not json_output:
-            if res.state == ClipState.COMPLETED:
-                size_mib = res.size_bytes / (1024 * 1024)
-                console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
-            else:
-                console.print(
-                    f"  [red]✗[/red] clip_{res.index:04d}: {res.state.value} - {res.error_message}"
-                )
+        dashboard.on_clip_done(
+            res.index,
+            res.state.value,
+            res.size_bytes,
+            res.error_message,
+        )
 
     job_res = run_job(
         plan=plan,
         probe=probe_data,
         config=cfg,
         output_dir=out_dir,
-        on_clip_start=_on_clip_start,
+        on_clip_start=dashboard.on_clip_start,
+        on_clip_progress=dashboard.on_clip_progress,
         on_clip_done=_on_clip_done,
     )
+    dashboard.close()
 
     if json_output:
         summary = {
@@ -505,7 +534,7 @@ def run(
             ],
         }
         typer.echo(json.dumps(summary, indent=2))
-    else:
+    elif not json_progress:
         if job_res.state == JobState.COMPLETED:
             console.print(
                 f"\n[bold green]Complete:[/bold green] All {job_res.completed_clips} clips "
