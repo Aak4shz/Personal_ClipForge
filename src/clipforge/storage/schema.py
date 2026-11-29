@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlite3
 from typing import cast
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 -- Jobs: one row per split job
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     completed_clips INTEGER NOT NULL DEFAULT 0,
     failed_clips INTEGER NOT NULL DEFAULT 0,
     review_clips INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0,
     config_snapshot TEXT NOT NULL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -97,12 +98,20 @@ def init_schema(conn: sqlite3.Connection) -> int:
     Returns the schema version after migration.
     """
     conn.executescript(_SCHEMA_SQL)
+    _ensure_jobs_priority(conn)
     conn.execute(_JOBS_INDEX)
     current = cast(int, conn.execute("PRAGMA user_version").fetchone()[0])
     if current < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         current = SCHEMA_VERSION
     return current
+
+
+def _ensure_jobs_priority(conn: sqlite3.Connection) -> None:
+    """Additive migration v1 -> v2: give existing jobs tables a priority column."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+    if "priority" not in columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
 
 
 def schema_version(conn: sqlite3.Connection) -> int:
