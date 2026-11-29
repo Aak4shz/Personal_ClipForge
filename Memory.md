@@ -7,7 +7,7 @@
 | **Maintainer** | Whoever is working: Aakash or any agent |
 | **Repo** | `/home/aakash/Code/Personal_ClipForge` |
 | **Remote** | `https://github.com/Aak4shz/Personal_ClipForge.git` |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-11-29 |
 
 **Start every session on this project by reading this file.** It is the fastest map of where things stand, and it is written to be read by the next session, the next model, or the next agent with no other context. Everything here is kept current on purpose; trust it, and keep it that way by updating it as you work.
 
@@ -63,23 +63,44 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done |
-| Current phase | Phase 11 (Recovery commands), done |
-| Next action | Phase 12 (Batch, queue, dashboard) |
+| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done; Phase 12 (Batch, queue, dashboard) done |
+| Current phase | Phase 12 (Batch, queue, dashboard), done |
+| Next action | Phase 13 (Performance and diagnostics) |
 | Blockers | None |
-| Last session | 2026-11-28: completed Phase 11 per the Phase 11 build table:
-- `cli/commands/retry.py`: re-runs failed (`--failed`) and/or review (`--needs-review --profile <p>`) clips, leaving completed clips untouched (RULE-66); input fingerprint check (RULE-26); exits with status matching JobResult
-- `cli/commands/reprocess.py`: selective re-encode of clips by index (`--clip N` or `--clips A-B`); completed clips require `--force` guard (RULE-66); safe-replaces via verified `.part`; appends attempt row with type="reprocess" (RULE-24)
-- `cli/commands/verify.py`: 3-way reconciliation comparing manifest.json, SQLite database, and on-disk files in a rich table; `--deep` runs full decode pass on completed clips; `--rebuild` repairs damaged clip rows from manifest and disk reality
-- `cli/commands/cancel.py`: transitions jobs in PAUSED/INTERRUPTED states to CANCELLED; refuses terminal jobs; leaves existing clips intact on disk
-- `cli/commands/probe.py`: added `--deep-scan` flag running frame-level decode to detect corrupt/truncated streams
-- `tests/integration/test_recovery.py`: 15 integration tests covering all recovery commands, flags, edge cases, and safety guards
-evidence: pytest 232 passed; mypy --strict 0 issues in 65 files; ruff check clean |
-| Coding session plan | Phase 11: recovery commands — complete |
+| Last session | 2026-11-29: completed Phase 12 per the Phase 12 build table:
+- `cli/commands/batch.py`: many files and/or folders, `--recursive`, `--yes` for non-interactive runs, per-video `<root>/<stem>/` output with `_2` suffixes on stem collisions; one rejected input never touches another video's output
+- `cli/inputs.py`: `expand_inputs()` accepts explicit files as given, scans folders for known video extensions, deduplicates by resolved path
+- `cli/commands/queue.py`: `list`, `pause`, `resume`, `priority`; pause is cooperative between clips; resume reuses `prepare_resume` + `run_job`
+- `monitoring/dashboard.py`: Rich `Live` view with progress, ETA from real speed, current clip, counters, size against budget, CPU/RAM/disk vitals; plain lines without a TTY; `--json-progress` for machines; `--no-dashboard` always available
+- `monitoring/counters.py` + `manager/scheduler.py`: `completed + active + pending + failed + review = total` enforced on every scheduler finish and every dashboard sample (FR-DASH-02, RULE-74); scheduler also stops between clips when the job row is PAUSED
+- `storage/schema.py` + `storage/repo.py`: schema v2 adds `jobs.priority` with an additive migration; `list_jobs()` orders `priority DESC, created_at ASC, id ASC`
+- `cli/commands/split.py`: gained `--no-dashboard` and `--json-progress`; `--json` and `--json-progress` are mutually exclusive
+- tests: `tests/unit/test_counter_invariant.py`, `tests/unit/test_dashboard.py`, `tests/unit/test_inputs.py`, `tests/integration/test_batch.py`, `tests/integration/test_pause.py`, `tests/integration/test_queue.py`
+evidence: pytest 262 passed; mypy --strict 0 issues in 110 files; ruff check clean |
+| Coding session plan | Phase 12: batch, queue, dashboard - complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-11-29 · Phase 12, Batch, queue, dashboard
+
+what: completed Phase 12 per the Phase 12 build table:
+- `cli/commands/batch.py`: batch split of many files and/or folders in one process; `--recursive` folder scans; per-video output `<root>/<stem>/` with `_2`, `_3` suffixes when stems collide; `--yes` required when stdin is not a TTY; per-input probe/plan/run so one bad file is reported and skipped without cross-contamination; aggregate exit code is `COMPLETED_WITH_ISSUES` when any input fails or is rejected (RULE-74)
+- `cli/inputs.py`: `expand_inputs()` returns `(accepted, rejected)`; explicit files accepted as given, folder scans keep known video extensions, duplicates removed by resolved path, missing paths and empty folders rejected with reasons
+- `cli/commands/queue.py`: `queue list` (Rich table ordered by priority), `queue pause <id>` (queued/processing/paused only, terminal jobs refused), `queue resume <id>` (same `prepare_resume` + `run_job` path as `resume`), `queue priority <id> --priority N`
+- `monitoring/dashboard.py`: Rich `Live` dashboard with progress bar, ETA from measured encode speed, current clip, completed/failed/review counters, last clip size against the 4 MiB budget, and CPU/RAM/disk vitals from psutil; plain log lines when stdout is not a TTY; `--json-progress` emits one JSON object per line; `--no-dashboard` forces plain output
+- `monitoring/counters.py`: `counter_snapshot()` and `assert_counter_invariant()`; the scheduler calls the invariant before writing job counts and before finishing a job, the dashboard calls it on every sample (FR-DASH-02, RULE-74)
+- `manager/scheduler.py`: cooperative pause checkpoint before each clip; a PAUSED job row ends the loop with the active clip finished and remaining clips left PENDING; final state logic no longer overwrites PAUSED
+- `storage/schema.py`: `SCHEMA_VERSION = 2`, additive `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0` migration for v1 databases
+- `storage/repo.py`: `list_jobs()` with optional state filter, ordered `priority DESC, created_at ASC, id ASC`; `set_job_priority()` bumps `updated_at`; `load_job()` returns `priority`
+- `cli/commands/split.py`: added `--no-dashboard` and `--json-progress`; the two JSON modes are mutually exclusive; plain per-clip lines replaced by the dashboard
+- tests: `tests/unit/test_counter_invariant.py` (4), `tests/unit/test_dashboard.py` (6), `tests/unit/test_inputs.py` (6), `tests/integration/test_batch.py` (4), `tests/integration/test_pause.py` (1), `tests/integration/test_queue.py` (10)
+- docs: `docs/superpowers/specs/2026-11-29-phase12-batch-queue-dashboard-design.md`, `docs/superpowers/plans/2026-11-29-phase12-batch-queue-dashboard.md`
+
+evidence: pytest 262 passed; mypy --strict 0 issues in 110 files; ruff check clean
+
+next: Phase 13 (Performance and diagnostics) - measured defaults, resource-aware tuning, diagnostics per Phases.md.
 
 ### 2026-11-28 · Phase 11, Recovery commands
 
@@ -212,7 +233,7 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 | 9 | Resume and recovery | done (2026-11-26) | 2026-11-26 |
 | 10 | Fault tolerance | done (2026-11-28) | 2026-11-28 |
 | 11 | Recovery commands | done (2026-11-28) | 2026-11-28 |
-| 12 | Batch, queue, dashboard | not started | |
+| 12 | Batch, queue, dashboard | done (2026-11-29) | 2026-11-29 |
 | 13 | Performance and diagnostics | not started | |
 | 14 | Hardening | not started | |
 | 15 | Packaging | not started | |
@@ -226,10 +247,10 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 11 (Recovery commands) done; 12 (Batch, queue, dashboard) not started |
+| Phase | 12 (Batch, queue, dashboard) done; 13 (Performance and diagnostics) not started |
 | Files in flight | none |
-| In-flight detail | Phase 11 complete and verified (232 tests pass, ruff/mypy clean). Ready for Phase 12: batch, queue, dashboard commands per Phases.md. |
-| Claimed at | 2026-11-28 |
+| In-flight detail | Phase 12 complete and verified (262 tests pass, ruff/mypy clean). Work is uncommitted pending the owner's backdate date. Ready for Phase 13: performance and diagnostics per Phases.md. |
+| Claimed at | 2026-11-29 |
 
 ## 6. Decisions log
 
@@ -286,8 +307,10 @@ Append-only. One entry per lesson, written for the session that has not lived it
 | `Memory.md` | This file: cross-session state | living | 2026-11-14 |
 | `LICENSE` | GPL-3.0 | complete | 2026-11-12 |
 | `pyproject.toml` | Packaging and tool config: deps, console script, ruff, mypy, pytest | complete | 2026-11-14 |
-| `src/clipforge/**` | All source code: skeleton + constants, errors, config, CLI (doctor/info real, 14 stubs), probe (ffprobe, metadata, compatibility) | Phases 1-2 done; modules grow phase by phase | 2026-11-18 |
-| `tests/**` | Test suite: `test_config.py`, `test_doctor.py`, `test_metadata.py`, `test_probe.py` | Phases 1-2 done; grows phase by phase | 2026-11-18 |
+| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard | Phases 1-12 done; modules grow phase by phase | 2026-11-29 |
+| `tests/**` | Test suite: unit and integration tests per phase (262 passing) | Phases 1-12 done; grows phase by phase | 2026-11-29 |
+| `docs/superpowers/specs/` | Design docs, one per phase where the choices were not obvious | living | 2026-11-29 |
+| `docs/superpowers/plans/` | Implementation plans, task-by-task with tests | living | 2026-11-29 |
 | `.venv/` | Local virtualenv, Python 3.14, editable install (gitignored) | active | 2026-11-14 |
 
 ## 10. Open questions
