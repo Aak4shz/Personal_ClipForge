@@ -5,7 +5,7 @@
 | **Document** | Memory (living file), version 1.0 |
 | **Purpose** | Cross-session project state: what is done, what is in progress, what is next |
 | **Maintainer** | Whoever is working: Aakash or any agent |
-| **Repo** | `/home/aakash/Code/Personal_ClipForge` |
+| **Repo** | `Personal_ClipForge` (clone root) |
 | **Remote** | `https://github.com/Aak4shz/Personal_ClipForge.git` |
 | **Last updated** | 2026-12-02 |
 
