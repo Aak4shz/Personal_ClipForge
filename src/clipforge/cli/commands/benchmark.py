@@ -13,11 +13,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from clipforge.cli.options import load_cli_config
 from clipforge.core.config import (
     BenchmarkMeasurement,
     MachineRecommendation,
     ProfileName,
-    load_config,
     recommend_performance_settings,
 )
 from clipforge.core.constants import TARGET_CLIP_SIZE_BYTES, ExitCode
@@ -396,7 +396,7 @@ def run(
 
     parsed_profiles = _parse_profiles(profiles)
     parsed_threads = _parse_threads(threads)
-    cfg = load_config()
+    cfg = load_cli_config()
 
     vaapi_device = detect_vaapi_device() if hw_accel in ("auto", "vaapi") else None
     use_vaapi = vaapi_device is not None
@@ -461,4 +461,3 @@ def run(
 
     if not any(m.success for m in measurements):
         raise typer.Exit(code=ExitCode.FATAL.value)
-
