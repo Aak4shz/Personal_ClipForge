@@ -15,12 +15,11 @@ from rich.console import Console
 from rich.table import Table
 
 from clipforge.cli.exit_codes import ExitCode
-from clipforge.core.config import load_config
+from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import JobState
 from clipforge.core.errors import UsageError
-from clipforge.manager.recovery import prepare_resume
+from clipforge.manager.recovery import config_from_snapshot, plan_from_snapshot, prepare_resume
 from clipforge.manager.scheduler import ClipResult, run_job
-from clipforge.planner.plan import plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
 from clipforge.storage.db import _connect
@@ -31,7 +30,7 @@ from clipforge.storage.repo import (
     set_job_state,
 )
 from clipforge.storage.schema import init_schema
-from clipforge.utils.hashing import fingerprint
+from clipforge.utils.hashing import fingerprint, fingerprints_match
 
 _ACTIONS = ("list", "pause", "resume", "priority")
 _PAUSABLE_STATES = {JobState.QUEUED.value, JobState.PROCESSING.value, JobState.PAUSED.value}
@@ -44,7 +43,7 @@ _TERMINAL_STATES = {
 
 
 def _open_db() -> Path:
-    cfg = load_config()
+    cfg = load_cli_config()
     db_path = cfg.paths.database
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
@@ -206,7 +205,7 @@ def _resume_job(
     # Fingerprint guard (RULE-26): refuse when the input changed under the job.
     stored = job.get("config_snapshot") or {}
     stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
-    if stored_fp is not None and stored_fp != fingerprint(input_path).get("sha256"):
+    if not fingerprints_match(stored_fp, fingerprint(input_path)):
         raise UsageError(
             what="input file changed since the job was created",
             meaning="the stored fingerprint does not match the current input file",
@@ -214,11 +213,10 @@ def _resume_job(
         )
 
     probe_data = normalize(run_ffprobe(input_path), input_path)
-    plan = plan_job(probe=probe_data, clip_duration_seconds=10.0)
-
     prepare_resume(db_path, input_path, out_dir)
-    config = load_config()
+    config = config_from_snapshot(stored)
     config.paths.database = db_path
+    plan = plan_from_snapshot(probe_data, stored, config)
 
     def _on_done(result: ClipResult) -> None:
         if result.state.value == "COMPLETED":
