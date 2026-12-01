@@ -53,7 +53,7 @@ That's **ClipForge**.
 | **Hard size guarantee** | 4 MiB is a *ceiling*. Not "around 4 MiB." Not "usually under." *Never over.* |
 | **Reliability > Speed** | A finished clip is *never* reported as in-progress. A crash *never* corrupts output. If quality must drop to meet the size limit, quality drops — but the size limit *holds*. |
 | **Honest quality** | We measure SSIM on every clip. If it falls below the floor, we flag it `NEEDS_REVIEW` instead of pretending it's fine. |
-| **Resumability** | Ctrl+C at clip 400 of 720? Run `clipforge resume` and it picks up at 401. No re-encoding what's done. |
+| **Resumability** | Ctrl+C at clip 400 of 720? Run `psclip resume` and it picks up at 401. No re-encoding what's done. |
 | **Observability** | Live terminal dashboard (Rich), structured logs, `manifest.json` (hashes, attempts, sizes), `report.json` (summary, failures, wall time). |
 | **Runs on your hardware** | Memory guard, thermal guard, thread capping. It *knows* when your laptop is struggling and backs off. |
 ---
@@ -96,7 +96,7 @@ That's **ClipForge**.
 | **libvpx** | 1.13+ | VP9 encoder (usually bundled in ffmpeg) |
 | **libopus** | 1.4+ | Opus encoder (usually bundled in ffmpeg) |
 
-> 💡 **Pro tip:** Run `clipforge doctor` — it detects your exact builds, versions, and tells you what's missing or misconfigured.
+> 💡 **Pro tip:** Run `psclip doctor` — it detects your exact builds, versions, and tells you what's missing or misconfigured.
 ---
 
 ## 📋 The Requirements — What ClipForge *Must* Do
@@ -136,7 +136,7 @@ That's **ClipForge**.
 | **NFR-04** | **Memory** — peak RSS on 1080p30 ≤ 2.5 GB (8 GB system) | Measured |
 | **NFR-05** | **CPU** — thermal guard throttles at 85°C (configurable) | No thermal throttle |
 | **NFR-06** | **Disk** — write to output folder (same FS for atomic rename); guard on free space | ≥ 2 GB free |
-| **NFR-07** | **Startup** — `clipforge doctor` < 2 seconds | Fast feedback |
+| **NFR-07** | **Startup** — `psclip doctor` < 2 seconds | Fast feedback |
 | **NFR-08** | **Portability** — Linux-first (Arch), pipx installable, PKGBUILD | Works on target |
 | **NFR-09** | **Accessibility** — dashboard degrades to plain text, colorblind-safe, no emoji | Inclusive |
 | **NFR-10** | **Determinism** — same input + same config = same output hashes | Reproducible |
@@ -179,11 +179,11 @@ That's **ClipForge**.
 
 ## ⚙️ The Processing Pipeline — Step by Step
 
-### 1. **Probe** (`clipforge probe` / auto-run)
+### 1. **Probe** (`psclip probe` / auto-run)
 - `ffprobe` extracts: duration (µs), streams, codecs, resolution, fps (avg + VFR flag), bitrate, rotation, HDR, audio layout, chapters
 - Feasibility check: "Can this even work?" (e.g., 4K 60fps on 8 GB RAM → warning)
 
-### 2. **Plan** (`clipforge split --dry-run`)
+### 2. **Plan** (`psclip split --dry-run`)
 - Integer microsecond boundaries, half-open intervals `[start, end)` — *float seconds drift across 360 clips*
 - Tail policy: `merge_into_previous` (default, min 1s) or `emit_as_is`
 - Output folder naming: `<video_name>/clip_0001.webm` ...
@@ -207,7 +207,7 @@ for each clip:
         break
 ```
 
-### 4. **Verify** (end of job or `clipforge verify`)
+### 4. **Verify** (end of job or `psclip verify`)
 - Re-read every clip: size ≤ 4 MiB, duration ≈ 10s, decodes clean, hash matches manifest
 - Produces `report.json` + terminal summary
 
@@ -272,7 +272,7 @@ Target size = 4 MiB - 5% safety margin = ~3.99 MiB (4,188,160 bytes)
 | **Disk full at clip 200** | Guard checks free space before each clip. Pauses with clear message. Resume after cleanup. |
 | **Input file changed between runs** | Probe hash mismatch → `CHANGED_INPUT` state → user chooses: resume (risky), reprocess, or new job. |
 | **Duplicate job (same video, same output folder)** | Lock file + DB check → "Job exists. Resume / New / Overwrite?" (interactive) or error (non-interactive). |
-| **Corrupted SQLite DB** | WAL mode + integrity check on open. `clipforge clean` can rebuild from manifest. |
+| **Corrupted SQLite DB** | WAL mode + integrity check on open. `psclip clean` can rebuild from manifest. |
 
 ### The Error Taxonomy (Every Failure Has a Name)
 
@@ -291,25 +291,25 @@ Target size = 4 MiB - 5% safety margin = ~3.99 MiB (4,188,160 bytes)
 
 ```bash
 # Start a job (creates DB, folder, starts encoding)
-clipforge split holiday_video.mp4
+psclip split holiday_video.mp4
 
 # ^C here... go to sleep, come back tomorrow
-clipforge resume           # Picks up exactly where it left off
+psclip resume           # Picks up exactly where it left off
 
 # One clip failed? Retry just the failed ones
-clipforge retry --failed
+psclip retry --failed
 
 # One clip flagged NEEDS_REVIEW? Force re-encode with higher quality
-clipforge reprocess --clip 42
+psclip reprocess --clip 42
 
 # Verify everything at the end (or anytime)
-clipforge verify
+psclip verify
 
 # See status without running anything
-clipforge status
+psclip status
 
 # Batch multiple videos
-clipforge batch ./vacation_videos/
+psclip batch ./vacation_videos/
 ```
 
 ### What "Resume" Actually Does
@@ -356,21 +356,21 @@ PENDING → PROBING → PLANNED → ENCODING → VERIFYING → COMPLETED
 
 | Command | What It Does |
 |---|---|
-| `clipforge doctor` | **Run this first.** Detects FFmpeg, FFprobe, libvpx, libopus, hardware accel, reports versions and capabilities. |
-| `clipforge probe <video>` | Shows full metadata + compatibility report (what converts, warnings). |
-| `clipforge split <video>` | Main command. Probe → plan → encode → verify → manifest + report. |
-| `clipforge split --dry-run <video>` | Shows plan without encoding. Boundaries, estimated clips, feasibility. |
-| `clipforge resume` | Resume interrupted job in current folder (or `--job-id`). |
-| `clipforge retry --failed` | Re-encode only `FAILED` clips. |
-| `clipforge retry --review` | Re-encode `NEEDS_REVIEW` clips (try for better quality). |
-| `clipforge reprocess --clip N` | Force re-encode specific clip(s), ignoring history. |
-| `clipforge verify` | Full verification pass: size, duration, decode, hash. |
-| `clipforge status` | Live or static view of job progress. |
-| `clipforge batch <folder>` | Queue multiple videos, each in own subfolder. |
-| `clipforge queue` | Manage batch queue (list, pause, cancel, reorder). |
-| `clipforge benchmark` | Profile encodes on your hardware, suggest optimal defaults. |
-| `clipforge config` | Show/edit configuration (YAML). |
-| `clipforge clean` | Remove `.part` orphans, optionally rebuild DB from manifest. |
+| `psclip doctor` | **Run this first.** Detects FFmpeg, FFprobe, libvpx, libopus, hardware accel, reports versions and capabilities. |
+| `psclip probe <video>` | Shows full metadata + compatibility report (what converts, warnings). |
+| `psclip split <video>` | Main command. Probe → plan → encode → verify → manifest + report. |
+| `psclip split --dry-run <video>` | Shows plan without encoding. Boundaries, estimated clips, feasibility. |
+| `psclip resume` | Resume interrupted job in current folder (or `--job-id`). |
+| `psclip retry --failed` | Re-encode only `FAILED` clips. |
+| `psclip retry --review` | Re-encode `NEEDS_REVIEW` clips (try for better quality). |
+| `psclip reprocess --clip N` | Force re-encode specific clip(s), ignoring history. |
+| `psclip verify` | Full verification pass: size, duration, decode, hash. |
+| `psclip status` | Live or static view of job progress. |
+| `psclip batch <folder>` | Queue multiple videos, each in own subfolder. |
+| `psclip queue` | Manage batch queue (list, pause, cancel, reorder). |
+| `psclip benchmark` | Profile encodes on your hardware, suggest optimal defaults. |
+| `psclip config` | Show/edit configuration (YAML). |
+| `psclip clean` | Remove `.part` orphans, optionally rebuild DB from manifest. |
 
 ### Global Flags
 
@@ -457,7 +457,7 @@ theme: dark                    # dark | light | mono | plain
 batch_concurrency: 1           # 1 = sequential (safer on low RAM)
 ```
 
-> Run `clipforge config edit` to open in `$EDITOR`. Run `clipforge config show` to see effective config (defaults + file + CLI overrides).
+> Run `psclip config edit` to open in `$EDITOR`. Run `psclip config show` to see effective config (defaults + file + CLI overrides).
 ---
 
 ## 🔒 Privacy & Safety — Non-Negotiable
@@ -468,7 +468,7 @@ batch_concurrency: 1           # 1 = sequential (safer on low RAM)
 | **Local only** | All processing on your CPU, your disk, your memory |
 | **No accounts** | Nothing to sign up for, nothing to log into |
 | **Open source** | GPL-3.0 — audit the code, fork it, self-host |
-| **FFmpeg licensing** | `clipforge doctor` reports your FFmpeg build's license (GPL vs LGPL components) |
+| **FFmpeg licensing** | `psclip doctor` reports your FFmpeg build's license (GPL vs LGPL components) |
 
 ---
 
@@ -541,7 +541,7 @@ Personal_ClipForge/
 |---|---|---|
 | **Not every 10s clip fits 4 MiB at original quality** | Physics. High motion + high res = more bits. | Smart Balance drops quality *controlled*, flags `NEEDS_REVIEW` |
 | **WebM/VP9/Opus doesn't carry every source format** | Codec constraints | 4:2:2/4:4:4 → 4:2:0 (recorded), 10-bit → VP9 Profile 2 (warn), HDR → kept with warning |
-| **Gapless playback not guaranteed** | Opus pre-skip + independent clips = possible seam | Join clips back with a future `clipforge join` tool |
+| **Gapless playback not guaranteed** | Opus pre-skip + independent clips = possible seam | Join clips back with a future `psclip join` tool |
 | **Upfront corruption detection is bounded** | Quick check = structure only, not content | `--deep-scan` trades time for certainty; per-clip containment covers default |
 | **4K on 8 GB RAM is tight** | VP9 memory scales with resolution | Memory guard lowers threads/lag; ladder or `FAILED_SIZE` is honest end |
 | **Hardware accel is opt-in** | Driver/FFmpeg build variance | `doctor` reports capability; you enable knowingly |
@@ -553,7 +553,7 @@ Personal_ClipForge/
 
 **GPL-3.0** — See [LICENSE](LICENSE).
 
-> ⚖️ **One caveat:** FFmpeg's own licensing is build-dependent. Builds with GPL components carry different terms than minimal (LGPL) ones. `clipforge doctor` reports which build you're running with — know your stack.
+> ⚖️ **One caveat:** FFmpeg's own licensing is build-dependent. Builds with GPL components carry different terms than minimal (LGPL) ones. `psclip doctor` reports which build you're running with — know your stack.
 
 ---
 
