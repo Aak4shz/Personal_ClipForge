@@ -19,7 +19,7 @@ from rich.table import Table
 
 from clipforge.cli.exit_codes import ExitCode
 from clipforge.cli.inputs import expand_inputs
-from clipforge.core.config import load_config
+from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import JobState
 from clipforge.core.errors import ClipForgeError, UsageError
 from clipforge.manager.scheduler import ClipResult, JobResult, run_job
@@ -30,6 +30,7 @@ from clipforge.probe.metadata import normalize
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import job_exists
 from clipforge.storage.schema import init_schema
+from clipforge.utils.paths import validate_output_dir
 
 _VALID_PROFILES = ("fast", "balanced", "best")
 
@@ -147,7 +148,7 @@ def run(
             console.print(f"  {path}")
         typer.confirm("Proceed?", abort=True)
 
-    cfg = load_config()
+    cfg = load_cli_config()
     db_path = cfg.paths.database
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
@@ -195,9 +196,10 @@ def run(
                     fix="remux with ffmpeg first, or check that the file is not truncated",
                 )
 
+            validate_output_dir(input_path, out_dir)
             plan = plan_job(probe=probe_data, clip_duration_seconds=duration)
             out_dir.mkdir(parents=True, exist_ok=True)
-            video_config = load_config(
+            video_config = load_cli_config(
                 overrides={
                     "processing.clip_duration_seconds": duration,
                     "output.profile": profile,
@@ -254,9 +256,7 @@ def run(
                 dashboard.close()
 
     completed_jobs = sum(1 for _, _, result in results if result.state == JobState.COMPLETED)
-    issues = failures + sum(
-        1 for _, _, result in results if result.state != JobState.COMPLETED
-    )
+    issues = failures + sum(1 for _, _, result in results if result.state != JobState.COMPLETED)
 
     if json_progress:
         typer.echo(
