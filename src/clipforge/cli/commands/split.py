@@ -14,7 +14,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from clipforge.core.config import load_config
+from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import (
     MAX_CLIP_SIZE_BYTES,
     TARGET_CLIP_SIZE_BYTES,
@@ -22,11 +22,14 @@ from clipforge.core.constants import (
     JobState,
 )
 from clipforge.core.errors import UsageError
+from clipforge.manager.locks import duplicate_detected
 from clipforge.manager.scheduler import ClipResult, run_job
 from clipforge.monitoring.dashboard import Dashboard
 from clipforge.planner.plan import JobPlan, plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
+from clipforge.reporting.summary import render_terminal_summary
+from clipforge.utils.paths import validate_output_dir
 from clipforge.utils.timeutil import format_duration_short, format_microseconds
 
 
@@ -236,6 +239,7 @@ def _serialize_plan(plan: JobPlan) -> dict[str, Any]:
 
 
 def run(
+    ctx: typer.Context,
     input_path: Annotated[
         Path,
         typer.Argument(
@@ -428,6 +432,42 @@ def run(
 
     _validate_input_file(input_path)
 
+    # CLI flags over ~/.config/clipforge/config.yaml over built-in defaults (FR-CFG-01)
+    def _from_cli(name: str) -> bool:
+        src = ctx.get_parameter_source(name)
+        return src is not None and getattr(src, "name", None) == "COMMANDLINE"
+
+    overrides: dict[str, Any] = {}
+    if _from_cli("duration"):
+        overrides["processing.clip_duration_seconds"] = duration
+    if _from_cli("tail"):
+        overrides["processing.tail_policy"] = tail
+    if _from_cli("min_tail"):
+        overrides["processing.min_tail_seconds"] = min_tail
+    if _from_cli("profile"):
+        overrides["output.profile"] = profile
+    if _from_cli("audio_channels"):
+        overrides["output.audio_channels"] = audio_channels
+    if _from_cli("on_oversize"):
+        overrides["output.on_oversize"] = on_oversize
+    if _from_cli("quality_metric"):
+        overrides["quality.metric"] = quality_metric
+    if _from_cli("quality_sample"):
+        overrides["quality.sample_every"] = quality_sample
+    if max_size is not None:
+        overrides["output.max_size"] = max_size
+    if threads is not None:
+        overrides["performance.ffmpeg_threads"] = threads
+    if _from_cli("hw_accel"):
+        overrides["performance.hw_accel"] = hw_accel
+
+    cfg = load_cli_config(overrides=overrides)
+    eff_duration = cfg.processing.clip_duration_seconds
+    eff_tail = cfg.processing.tail_policy
+    eff_min_tail = cfg.processing.min_tail_seconds
+    eff_audio_channels = cfg.output.audio_channels
+    eff_profile = cfg.output.profile
+
     # Run ffprobe and normalize
     ffprobe_res = run_ffprobe(input_path)
     probe_data = normalize(ffprobe_res, input_path)
@@ -448,12 +488,12 @@ def run(
 
     plan = plan_job(
         probe=probe_data,
-        clip_duration_seconds=duration,
+        clip_duration_seconds=eff_duration,
         start_time_spec=start,
         end_time_spec=end,
-        tail_policy=tail,  # type: ignore[arg-type]
-        min_tail_seconds=min_tail,
-        audio_channels_policy=audio_channels,
+        tail_policy=eff_tail,
+        min_tail_seconds=eff_min_tail,
+        audio_channels_policy=eff_audio_channels,
         target_bytes=TARGET_CLIP_SIZE_BYTES,
     )
 
@@ -467,31 +507,32 @@ def run(
 
     # Phase 5: MVP full run
     out_dir = output or Path(f"./{input_path.stem}")
-
-    overrides: dict[str, Any] = {
-        "processing.clip_duration_seconds": duration,
-        "processing.tail_policy": tail,
-        "processing.min_tail_seconds": min_tail,
-        "output.profile": profile,
-        "output.audio_channels": audio_channels,
-        "output.on_oversize": on_oversize,
-        "quality.metric": quality_metric,
-        "quality.sample_every": quality_sample,
-    }
-    if max_size is not None:
-        overrides["output.max_size"] = max_size
-    if threads is not None:
-        overrides["performance.ffmpeg_threads"] = threads
-    overrides["performance.hw_accel"] = hw_accel
-
-    cfg = load_config(overrides=overrides)
+    validate_output_dir(input_path, out_dir)
+    if cfg.paths.database.is_file() and cfg.paths.database.stat().st_size > 0:
+        dup = duplicate_detected(cfg.paths.database, input_path, out_dir)
+        if dup is not None:
+            dup_id, dup_state = dup
+            if dup_state in (JobState.INTERRUPTED.value, JobState.PAUSED.value):
+                fix = (
+                    f'run `clipforge resume "{input_path}" --output "{out_dir}"`, '
+                    "or pass a different --output folder"
+                )
+            else:
+                fix = (
+                    f"run `clipforge status --job-id {dup_id}`, or pass a different --output folder"
+                )
+            raise UsageError(
+                what=f"existing {dup_state} job {dup_id} for {input_path} -> {out_dir}",
+                meaning="a job already exists for this input and output folder",
+                fix=fix,
+            )
     console = Console()
 
     if not json_output and not json_progress:
         console.print(f"[bold cyan]ClipForge Split[/bold cyan]: {input_path.name}")
         console.print(
             f"Target: [green]{out_dir}[/green] ({plan.clip_count} clips @ "
-            f"~{plan.clip_duration_us / 1_000_000:.1f} s, profile={profile})\n"
+            f"~{plan.clip_duration_us / 1_000_000:.1f} s, profile={eff_profile})\n"
         )
 
     dashboard = Dashboard(
@@ -499,8 +540,8 @@ def run(
         total_clips=plan.clip_count,
         enabled=not json_output,
         json_progress=json_progress,
-        no_dashboard=no_dashboard,
-        clip_duration_seconds=duration,
+        no_dashboard=no_dashboard or (not cfg.dashboard.enabled),
+        clip_duration_seconds=eff_duration,
         max_size_bytes=cfg.output.max_size,
         output_dir=out_dir,
     )
@@ -550,22 +591,16 @@ def run(
         }
         typer.echo(json.dumps(summary, indent=2))
     elif not json_progress:
-        if job_res.state == JobState.COMPLETED:
-            console.print(
-                f"\n[bold green]Complete:[/bold green] All {job_res.completed_clips} clips "
-                f"published to [green]{out_dir}[/green]"
-            )
-        elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
-            console.print(
-                f"\n[bold yellow]Completed with issues:[/bold yellow] "
-                f"{job_res.completed_clips} completed, {job_res.failed_clips} failed"
-            )
-        elif job_res.state == JobState.INTERRUPTED:
-            console.print("\n[bold yellow]Interrupted[/bold yellow]")
-        else:
-            console.print(
-                f"\n[bold red]Job failed:[/bold red] 0/{job_res.total_clips} clips completed"
-            )
+        render_terminal_summary(
+            console,
+            input_path=input_path,
+            output_dir=out_dir,
+            state=job_res.state,
+            total_clips=job_res.total_clips,
+            completed_clips=job_res.completed_clips,
+            failed_clips=job_res.failed_clips,
+            review_clips=job_res.review_clips,
+        )
 
     if job_res.state == JobState.COMPLETED:
         raise typer.Exit(code=ExitCode.SUCCESS.value)
