@@ -1,6 +1,6 @@
 <div align="center">
 
-# ClipForge
+# Personal ClipForge
 
 **Offline video splitter that cuts any local video into fixed-length WebM clips, each one capped at 4 MiB.**
 
@@ -11,7 +11,7 @@
 
 </div>
 
-> **Status: v1.0.0 stable (all 15 phases complete).** ClipForge v1.0.0 ships all 16 CLI commands, SQLite persistence, resume/retry/reprocess recovery, batch/queue/dashboard, hardware diagnostics, Arch Linux `PKGBUILD`, `pipx` packaging, man page (`docs/clipforge.1`), and bash/zsh shell completion. See [CHANGELOG.md](CHANGELOG.md) and [Phases.md](Phases.md).
+> **Stable tag: v1.0.0.** The current checkout uses `psclip` for all 16 CLI commands. See [CHANGELOG.md](CHANGELOG.md), [Phases.md](Phases.md), and the [`psclip` man page](docs/psclip.1).
 
 ---
 
@@ -63,7 +63,7 @@ All clips stay at or under 4 MiB. Batch mode puts each video's clips in its own 
 
 ## Installation
 
-Use your distribution's patched FFmpeg with FFprobe, the `libvpx-vp9` and `libopus` encoders, and the standard scale, trim, and audio resampling filters. FFmpeg 7.1.6 is the audited baseline. CI also exercises the FFmpeg shipped by Ubuntu 24.04 and current Arch. `libvmaf` and VAAPI are optional. Check the available encoders, filters, and timestamp-sync support with `clipforge doctor`.
+Use your distribution's patched FFmpeg with FFprobe, the `libvpx-vp9` and `libopus` encoders, and the standard scale, trim, and audio resampling filters. FFmpeg 7.1.6 is the audited baseline. CI also exercises the FFmpeg shipped by Ubuntu 24.04 and current Arch. `libvmaf` and VAAPI are optional. Check the available encoders, filters, and timestamp-sync support with `psclip doctor`.
 
 ### pipx (any Linux with Python 3.11+)
 
@@ -71,7 +71,9 @@ Use your distribution's patched FFmpeg with FFprobe, the `libvpx-vp9` and `libop
 pipx install .
 ```
 
-Or install the stable source tag directly:
+The current checkout installs the `personal-clipforge` package and exposes `psclip`. It uses the existing XDG locations for configuration, jobs, and logs. Update scripts and shell completions to use `psclip`.
+
+The older `v1.0.0` source tag still installs the `clipforge` command:
 
 ```bash
 pipx install 'git+https://github.com/Aak4shz/Personal_ClipForge.git@v1.0.0'
@@ -79,7 +81,15 @@ pipx install 'git+https://github.com/Aak4shz/Personal_ClipForge.git@v1.0.0'
 
 ### Arch Linux (PKGBUILD)
 
-Build a fresh package on Arch. From the checkout, copy the stable recipe into a separate build directory.
+To install `psclip` on Arch, build `personal-clipforge` from the current committed checkout:
+
+```bash
+psclip_packages=$(mktemp -d)
+bash scripts/build-arch-package.sh "$psclip_packages"
+sudo pacman -U "$psclip_packages"/personal-clipforge-*-any.pkg.tar.zst
+```
+
+The standalone recipe still builds the checksum-verified `v1.0.0` source archive with its original `clipforge` command:
 
 ```bash
 clipforge_build_dir=$(mktemp -d)
@@ -88,9 +98,7 @@ cd "$clipforge_build_dir"
 makepkg -si
 ```
 
-The recipe on `main` builds from the checksum-verified `v1.0.0` source archive.
-
-The resulting Arch package is `personal-clipforge`. It retains the `clipforge` command, so it conflicts with the unrelated AUR package named `clipforge`. This recipe installs the `clipforge(1)` man page and bash/zsh completions alongside the command.
+The Arch recipe declares a conflict with `clipforge` because earlier Arch builds of this project used that package name and installed the same Python module. Each build includes a man page and bash/zsh completions for its launcher.
 
 Rebuild after an Arch Python minor upgrade, such as 3.14 to 3.15. The package installs into the Python version's site-packages directory.
 
@@ -105,20 +113,20 @@ Download the assets and `SHA256SUMS` from the same release. Check them with `sha
 Install completion for your active shell via Typer:
 
 ```bash
-clipforge --install-completion
+psclip --install-completion
 ```
 
 Print completion scripts explicitly for bash or zsh:
 
 ```bash
-_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge --show-completion bash
-_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge --show-completion zsh
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 psclip --show-completion bash
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 psclip --show-completion zsh
 ```
 
 Read the man page from a checkout or after Arch package installation:
 
 ```bash
-man docs/clipforge.1
+man docs/psclip.1
 ```
 
 ## Why
@@ -292,7 +300,7 @@ bpp = video_bps ÷ (width × height × fps)
 | 1080p, 30 fps | 0.050 | Usually comfortable |
 | 4K, 60 fps | 0.0063 | Very tight; low quality or degradation expected |
 
-The thresholds (roughly: 0.04+ comfortable, 0.02 to 0.04 tight, below 0.02 risky) are starting values and will be calibrated against real footage. `clipforge split --dry-run` shows this estimate per video, so a risky job is visible before any time is spent on it.
+The thresholds (roughly: 0.04+ comfortable, 0.02 to 0.04 tight, below 0.02 risky) are starting values and will be calibrated against real footage. `psclip split --dry-run` shows this estimate per video, so a risky job is visible before any time is spent on it.
 
 ## Smart Balance: quality under a size cap
 
@@ -380,7 +388,7 @@ Corruption detection is realistic about what is possible upfront: a quick check 
 
 Ctrl+C does a graceful shutdown: stop starting new clips, terminate the active FFmpeg process group, clean up the active `.part` file, leave completed clips untouched, commit the `INTERRUPTED` state to the database, and exit with code 130.
 
-Resume (`clipforge resume <input> [--output DIR]`, or rerunning `split` on the same job) then:
+Resume (`psclip resume <input> [--output DIR]`, or rerunning `split` on the same job) then:
 
 1. Loads the job from SQLite
 2. Checks the input fingerprint and refuses if the source file changed
@@ -461,7 +469,7 @@ SQLite runs in WAL mode with foreign keys on and `synchronous=NORMAL`, so a cras
 | `attempts` | One row per encode: parameters used, result, size, exit code, last 2 KB of stderr |
 | `events` | Timestamped log of state changes, level, and message |
 
-State changes commit in a single transaction before the file rename happens. If the database itself is ever damaged, `clipforge verify --rebuild` rebuilds state from `manifest.json` and the files on disk. Logs and SQLite store bounded FFmpeg diagnostics. ClipForge validates report and manifest files up to 64 MiB and supports legacy files without a schema version.
+State changes commit in a single transaction before the file rename happens. If the database itself is ever damaged, `psclip verify --rebuild` rebuilds state from `manifest.json` and the files on disk. Logs and SQLite store bounded FFmpeg diagnostics. ClipForge validates report and manifest files up to 64 MiB and supports legacy files without a schema version.
 
 ## CLI
 
@@ -469,32 +477,32 @@ Built with Typer: 16 subcommands, auto-help, shell completion.
 
 | Command | Function |
 |---|---|
-| `clipforge info` | System and version information |
-| `clipforge doctor` | FFmpeg, FFprobe, codec, libvmaf, VAAPI diagnostics |
-| `clipforge probe <file>` | Video metadata and compatibility report (`--deep-scan`, `--json`) |
-| `clipforge split <file>` | Split and encode; `--dry-run` plans only |
-| `clipforge batch <paths...>` | Multiple videos and folders (`--recursive`, `--yes`) |
-| `clipforge queue` | Queue list, pause, resume, priority |
-| `clipforge status [input]` | Job and clip status (`--job-id`, `--json`) |
-| `clipforge resume <input>` | Resume an interrupted job (`--output`, `--deep-verify`) |
-| `clipforge retry <input>` | Selective retry (`--failed`, `--needs-review`, `--profile`) |
-| `clipforge reprocess <input>` | Re-encode specific clips (`--clip N`, `--clips A-B`, `--force`) |
-| `clipforge verify <input>` | Output integrity check (`--deep`, `--rebuild`) |
-| `clipforge cancel [input]` | Cancel a paused or interrupted job (`--job-id`) |
-| `clipforge report [input]` | Print or export the report (`--job-id`, `--export`, `--redact`, `--json`) |
-| `clipforge config` | Show and validate config (`--path`, `--file`, `--json`) |
-| `clipforge benchmark [input]` | Encode sample clips, report time, size, RAM, temperature |
-| `clipforge clean <dir>` | Preview orphan encoding files in a job with a manifest. Use `--yes` to delete or `--input <file>` to select a job directory. |
+| `psclip info` | System and version information |
+| `psclip doctor` | FFmpeg, FFprobe, codec, libvmaf, VAAPI diagnostics |
+| `psclip probe <file>` | Video metadata and compatibility report (`--deep-scan`, `--json`) |
+| `psclip split <file>` | Split and encode; `--dry-run` plans only |
+| `psclip batch <paths...>` | Multiple videos and folders (`--recursive`, `--yes`) |
+| `psclip queue` | Queue list, pause, resume, priority |
+| `psclip status [input]` | Job and clip status (`--job-id`, `--json`) |
+| `psclip resume <input>` | Resume an interrupted job (`--output`, `--deep-verify`) |
+| `psclip retry <input>` | Selective retry (`--failed`, `--needs-review`, `--profile`) |
+| `psclip reprocess <input>` | Re-encode specific clips (`--clip N`, `--clips A-B`, `--force`) |
+| `psclip verify <input>` | Output integrity check (`--deep`, `--rebuild`) |
+| `psclip cancel [input]` | Cancel a paused or interrupted job (`--job-id`) |
+| `psclip report [input]` | Print or export the report (`--job-id`, `--export`, `--redact`, `--json`) |
+| `psclip config` | Show and validate config (`--path`, `--file`, `--json`) |
+| `psclip benchmark [input]` | Encode sample clips, report time, size, RAM, temperature |
+| `psclip clean <dir>` | Preview orphan encoding files in a job with a manifest. Use `--yes` to delete or `--input <file>` to select a job directory. |
 
 Completed clips are protected by default: re-encoding one requires an explicit `--clip N --force`, and a fresh output replaces the old one only after the new version passes verification. Reprocessing or retrying an input whose fingerprint changed is refused.
 
 ```bash
-clipforge probe video.mp4
-clipforge split video.mp4 --duration 10 --max-size 4MiB --dry-run
-clipforge split video.mp4 --duration 10 --max-size 4MiB --output ./converted
-clipforge batch ./videos/ --recursive --duration 10
-clipforge retry video.mp4 --output ./converted --failed
-clipforge reprocess video.mp4 --output ./converted --clip 17 --force --profile best
+psclip probe video.mp4
+psclip split video.mp4 --duration 10 --max-size 4MiB --dry-run
+psclip split video.mp4 --duration 10 --max-size 4MiB --output ./converted
+psclip batch ./videos/ --recursive --duration 10
+psclip retry video.mp4 --output ./converted --failed
+psclip reprocess video.mp4 --output ./converted --clip 17 --force --profile best
 ```
 
 To lower the size limit for batch jobs, set `output.max_size` in the ClipForge config.
@@ -595,7 +603,7 @@ paths:
   logs: ~/.local/state/clipforge/logs
 ```
 
-Hardware acceleration is off by default. Hardware VP9 encoders usually trade quality for speed, and on the target hardware (an i3-1215U with Intel UHD graphics) support depends on the driver and FFmpeg build. `clipforge doctor` reports what is available; `--hw-accel auto` opts in with a software fallback. A `benchmark` command encodes a few sample clips under different profiles and thread counts so the defaults get tuned on real numbers instead of guesses.
+Hardware acceleration is off by default. Hardware VP9 encoders usually trade quality for speed, and on the target hardware (an i3-1215U with Intel UHD graphics) support depends on the driver and FFmpeg build. `psclip doctor` reports what is available; `--hw-accel auto` opts in with a software fallback. A `benchmark` command encodes a few sample clips under different profiles and thread counts so the defaults get tuned on real numbers instead of guesses.
 
 ## Output files
 
@@ -635,7 +643,7 @@ Hardware acceleration is off by default. Hardware VP9 encoders usually trade qua
 }
 ```
 
-Use `clipforge report --output <job-dir> --redact --export share.json` to share clip states and counts without local paths, commands, or diagnostic text. Export replaces an existing destination atomically. Select a local job by input or `--job-id` to get recovery advice from SQLite.
+Use `psclip report --output <job-dir> --redact --export share.json` to share clip states and counts without local paths, commands, or diagnostic text. Export replaces an existing destination atomically. Select a local job by input or `--job-id` to get recovery advice from SQLite.
 
 `report.json`, written when the job ends:
 
@@ -656,7 +664,7 @@ Use `clipforge report --output <job-dir> --redact --export share.json` to share 
   "largest_clip": { "index": 42, "path": "/path/to/holiday_video/clip_0042.webm", "size_bytes": 3912331 },
   "total_time_seconds": 1388.42,
   "degraded_clips": 0,
-  "recovery_command": "clipforge retry \"/path/to/holiday_video.mp4\" --output \"/path/to/holiday_video\" --failed"
+  "recovery_command": "psclip retry \"/path/to/holiday_video.mp4\" --output \"/path/to/holiday_video\" --failed"
 }
 ```
 
@@ -692,7 +700,7 @@ ClipForge/
 │   ├── integration/
 │   └── fixtures/       # generated test videos (built by script, not committed)
 ├── scripts/            # make_fixtures.sh
-├── docs/               # design specs, plans, clipforge.1 man page
+├── docs/               # design specs, plans, psclip.1 man page
 ├── PKGBUILD            # Arch Linux package definition
 ├── CHANGELOG.md        # release history
 ├── pyproject.toml
@@ -749,4 +757,4 @@ All milestones M0 through M9 are complete in v1.0.0.
 
 GPL-3.0. See [LICENSE](LICENSE).
 
-One caveat worth knowing: FFmpeg's own licensing is build-dependent, and builds with GPL components carry different terms than minimal ones. The diagnostics in `clipforge doctor` report which build you are running with.
+One caveat worth knowing: FFmpeg's own licensing is build-dependent, and builds with GPL components carry different terms than minimal ones. The diagnostics in `psclip doctor` report which build you are running with.
