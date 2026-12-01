@@ -15,13 +15,14 @@ import typer
 from rich.console import Console
 
 from clipforge.cli.exit_codes import ExitCode
-from clipforge.core.config import load_config
+from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ClipState, JobState
 from clipforge.core.errors import UsageError
+from clipforge.manager.recovery import config_from_snapshot, plan_from_snapshot
 from clipforge.manager.scheduler import ClipResult, run_job
-from clipforge.planner.plan import plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
+from clipforge.reporting.summary import render_terminal_summary
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import (
     append_attempt,
@@ -31,7 +32,7 @@ from clipforge.storage.repo import (
     update_clip_state,
 )
 from clipforge.storage.schema import init_schema
-from clipforge.utils.hashing import fingerprint
+from clipforge.utils.hashing import fingerprint, fingerprints_match
 
 
 def _validate_input(input_path: Path) -> None:
@@ -137,7 +138,7 @@ def run(
 
     out_dir = output or Path(f"./{input_path.stem}")
 
-    cfg = load_config()
+    cfg = load_cli_config()
     db_path = cfg.paths.database
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
@@ -167,7 +168,7 @@ def run(
     stored = job.get("config_snapshot") or {}
     stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
     current_fp = fingerprint(input_path)
-    if stored_fp is not None and stored_fp != current_fp.get("sha256"):
+    if not fingerprints_match(stored_fp, current_fp):
         raise UsageError(
             what="input file changed since the job was created",
             meaning="the stored fingerprint does not match the current input file",
@@ -208,9 +209,9 @@ def run(
 
     ffprobe_res = run_ffprobe(input_path)
     probe_data = normalize(ffprobe_res, input_path)
-    plan = plan_job(probe=probe_data, clip_duration_seconds=10.0)
-    config = load_config()
+    config = config_from_snapshot(stored)
     config.paths.database = db_path
+    plan = plan_from_snapshot(probe_data, stored, config)
 
     def _reset_selected() -> None:
         for i in to_reprocess:
@@ -259,21 +260,21 @@ def run(
         )
         attempt_no += 1
 
+    render_terminal_summary(
+        console,
+        input_path=input_path,
+        output_dir=out_dir,
+        state=job_res.state,
+        total_clips=job_res.total_clips,
+        completed_clips=job_res.completed_clips,
+        failed_clips=job_res.failed_clips,
+        review_clips=job_res.review_clips,
+    )
     if job_res.state == JobState.COMPLETED:
-        console.print(
-            f"\n[bold green]Complete:[/bold green] All {job_res.completed_clips} clips "
-            f"published to [green]{out_dir}[/green]"
-        )
         raise typer.Exit(code=ExitCode.SUCCESS.value)
     elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
-        console.print(
-            f"\n[bold yellow]Completed with issues:[/bold yellow] "
-            f"{job_res.completed_clips} completed, {job_res.failed_clips} failed"
-        )
         raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
     elif job_res.state == JobState.INTERRUPTED:
-        console.print("\n[bold yellow]Interrupted[/bold yellow]")
         raise typer.Exit(code=ExitCode.INTERRUPTED.value)
     else:
-        console.print(f"\n[bold red]Job failed:[/bold red] 0/{job_res.total_clips} clips completed")
         raise typer.Exit(code=ExitCode.FATAL.value)
