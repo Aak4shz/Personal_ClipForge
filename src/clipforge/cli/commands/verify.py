@@ -15,7 +15,7 @@ from rich.console import Console
 from rich.table import Table
 
 from clipforge.cli.exit_codes import ExitCode
-from clipforge.core.config import load_config
+from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ClipState, JobState
 from clipforge.core.errors import UsageError
 from clipforge.encoding.verify import verify_clip
@@ -91,7 +91,7 @@ def run(
 
     out_dir = output or Path(f"./{input_path.stem}")
 
-    cfg = load_config()
+    cfg = load_cli_config()
     db_path = cfg.paths.database
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
