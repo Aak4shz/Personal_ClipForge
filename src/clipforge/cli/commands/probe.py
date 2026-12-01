@@ -13,7 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from clipforge.core.errors import UsageError
+from clipforge.core.errors import DependencyError, UsageError
 from clipforge.probe import build_report, normalize, run_ffprobe
 from clipforge.probe.compatibility import ContainerVerdict, StreamVerdict
 from clipforge.probe.metadata import FormatInfo
@@ -155,22 +155,21 @@ def run(
             fix="provide a file with a video track, or use an audio tool for audio-only files",
         )
 
-    # Validation: duration must be known
-    if probe.duration_seconds is None:
+    # Validation: duration must be known and positive
+    if probe.duration_seconds is None or probe.duration_seconds <= 0:
         raise UsageError(
             what=f"cannot determine duration: {input_path}",
-            meaning="the container or streams do not expose a duration",
+            meaning="the container or streams do not expose a positive duration",
             fix="try remuxing with ffmpeg first, or check that the file is not truncated",
         )
 
-    # Quick integrity: primary video should have some frames or duration
+    # Quick integrity: primary video must expose positive dimensions (container like
+    # MKV/WebM often omits per-stream nb_frames and duration while format.duration is valid).
     primary_video = probe.primary_video
-    if primary_video and primary_video.nb_frames is None and primary_video.duration is None:
+    if primary_video and (primary_video.width <= 0 or primary_video.height <= 0):
         raise UsageError(
             what=f"quick integrity check failed: {input_path}",
-            meaning=(
-                "the video stream reports no frame count and no duration; file may be truncated"
-            ),
+            meaning="the video stream has invalid dimensions; file may be truncated or corrupt",
             fix="verify the file with `ffprobe -show_error` or re-download/copy it",
         )
 
@@ -272,7 +271,7 @@ def _deep_scan(input_path: Path) -> None:
     try:
         completed = subprocess.run(argv, capture_output=True, text=True, check=False, shell=False)
     except FileNotFoundError as exc:
-        raise UsageError(
+        raise DependencyError(
             what="ffprobe not found on PATH",
             meaning="ClipForge requires ffprobe to deep-scan input files",
             fix="install FFmpeg (Arch: sudo pacman -S ffmpeg) and ensure ffprobe is on PATH",
