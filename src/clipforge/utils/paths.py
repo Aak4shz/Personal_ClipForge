@@ -8,8 +8,11 @@ XDG default otherwise, per the XDG base directory specification.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
+
+from clipforge.core.errors import UsageError
 
 
 def _xdg_dir(env_var: str, default: Path) -> Path:
@@ -33,3 +36,55 @@ def data_home() -> Path:
 def state_home() -> Path:
     """Return $XDG_STATE_HOME or ~/.local/state."""
     return _xdg_dir("XDG_STATE_HOME", Path.home() / ".local/state")
+
+
+def ensure_private_dir(path: Path) -> Path:
+    """Create directory if needed and restrict permissions to 0700 (FR-SEC-04)."""
+    path.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+    return path
+
+
+def ensure_private_file(path: Path) -> None:
+    """Restrict an existing file's permissions to 0600 (FR-SEC-04)."""
+    if path.exists():
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+
+
+def ensure_contained_path(base_dir: Path, target: Path) -> Path:
+    """Verify target stays inside base_dir after resolution (FR-SEC-03)."""
+    resolved_base = base_dir.resolve()
+    resolved_target = target.resolve()
+    if not resolved_target.is_relative_to(resolved_base):
+        raise UsageError(
+            what=f"path escapes output folder: {target}",
+            meaning=f"resolved path {resolved_target} is outside {resolved_base}",
+            fix="use a relative path that stays inside the chosen output folder",
+        )
+    return resolved_target
+
+
+def validate_output_dir(input_path: Path, output_dir: Path) -> None:
+    """Refuse jobs where input and output paths overlap (FR-SEC-03)."""
+    in_res = input_path.resolve()
+    out_res = output_dir.resolve()
+    if out_res == in_res:
+        raise UsageError(
+            what=f"input and output paths overlap: {output_dir}",
+            meaning="the output folder cannot be the same path as the input",
+            fix="choose a separate --output directory for the generated clips",
+        )
+    if in_res.is_dir() and out_res.is_relative_to(in_res):
+        raise UsageError(
+            what=f"output folder is inside input folder: {output_dir}",
+            meaning="writing clips inside the scanned input directory would mix inputs and outputs",
+            fix="choose an --output directory outside the input directory",
+        )
+    if in_res.is_file() and in_res.parent == out_res and in_res.suffix.lower() == ".webm":
+        raise UsageError(
+            what=f"output folder overlaps WebM input directory: {output_dir}",
+            meaning="writing WebM clips into the same folder as a WebM input risks overwriting it",
+            fix="choose a dedicated --output subdirectory",
+        )
