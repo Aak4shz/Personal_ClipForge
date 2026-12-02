@@ -95,45 +95,23 @@ app.command("info", help="Version and environment information.")(_wrap_command(i
 app.command("doctor", help="Check the installed media stack and report what it supports.")(
     _wrap_command(doctor.run)
 )
-app.command("probe", help="Show input metadata and compatibility. Lands in Phase 2.")(
-    _wrap_command(probe.run)
-)
-app.command("split", help="Plan or run a split into capped clips. Lands in Phase 3.")(
-    _wrap_command(split.run)
-)
-app.command("batch", help="Split many videos in one run. Lands in Phase 12.")(
-    _wrap_command(batch.run)
-)
-app.command("queue", help="List, pause, and order jobs. Lands in Phase 12.")(
-    _wrap_command(queue.run)
-)
-app.command("status", help="Show job and clip states. Lands in Phase 8.")(_wrap_command(status.run))
-app.command("resume", help="Continue an interrupted job. Lands in Phase 9.")(
-    _wrap_command(resume.run)
-)
-app.command("retry", help="Re-run failed or review clips. Lands in Phase 11.")(
-    _wrap_command(retry.run)
-)
-app.command("reprocess", help="Re-encode selected clips. Lands in Phase 11.")(
-    _wrap_command(reprocess.run)
-)
-app.command("verify", help="Check a finished job against disk. Lands in Phase 11.")(
-    _wrap_command(verify.run)
-)
-app.command("cancel", help="Cancel a paused or interrupted job. Lands in Phase 11.")(
-    _wrap_command(cancel.run)
-)
-app.command("report", help="Print or export a job report. Lands in Phase 11.")(
-    _wrap_command(report.run)
-)
-app.command("config", help="Show and validate configuration. Lands in Phase 11.")(
-    _wrap_command(config.run)
-)
+app.command("probe", help="Show input metadata and compatibility.")(_wrap_command(probe.run))
+app.command("split", help="Plan or run a split into capped clips.")(_wrap_command(split.run))
+app.command("batch", help="Split many videos in one run.")(_wrap_command(batch.run))
+app.command("queue", help="List, pause, resume, and prioritize jobs.")(_wrap_command(queue.run))
+app.command("status", help="Show job and clip states.")(_wrap_command(status.run))
+app.command("resume", help="Continue an interrupted job.")(_wrap_command(resume.run))
+app.command("retry", help="Re-run failed or review clips.")(_wrap_command(retry.run))
+app.command("reprocess", help="Re-encode selected clips.")(_wrap_command(reprocess.run))
+app.command("verify", help="Check a finished job against disk.")(_wrap_command(verify.run))
+app.command("cancel", help="Cancel a paused or interrupted job.")(_wrap_command(cancel.run))
+app.command("report", help="Print or export a job report.")(_wrap_command(report.run))
+app.command("config", help="Show and validate configuration.")(_wrap_command(config.run))
 app.command(
     "benchmark",
     help="Measure profiles and thread counts on this machine.",
 )(_wrap_command(benchmark.run))
-app.command("clean", help="Remove orphan .part files. Lands in Phase 11.")(_wrap_command(clean.run))
+app.command("clean", help="Remove orphan .part and temporary files.")(_wrap_command(clean.run))
 
 # Uncaught per-clip outcomes mean the run ended with issues, not that it crashed
 _EXIT_CODES: tuple[tuple[type[ClipForgeError], int], ...] = (
