@@ -7,11 +7,11 @@
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
-![Status](https://img.shields.io/badge/status-phase_1_of_15_done-green)
+![Status](https://img.shields.io/badge/status-phase_14_of_15_done-green)
 
 </div>
 
-> **Status: early build, Phase 1 of 15 done.** The master blueprint (v2.0), the full documentation suite, and the installable package skeleton exist. The CLI installs and `clipforge doctor` reports the real media stack; the video splitting itself starts landing in Phase 2 onward. The CLI examples in this README show the planned v1.0 interface. See the [roadmap](#roadmap) for what gets built next.
+> **Status: Phase 14 of 15 done (Hardening).** Phases 1 through 14 are implemented and verified against the `SM-1` to `SM-7` acceptance contract, including all 16 CLI commands, SQLite persistence, resume/retry/reprocess recovery, batch/queue/dashboard, and hardware diagnostics. Phase 15 (Packaging: PKGBUILD, pipx, man page, shell completion) is next. See the [roadmap](#roadmap) and [Phases.md](Phases.md).
 
 ---
 
@@ -29,7 +29,7 @@
 - [Pause, resume, recovery](#pause-resume-recovery)
 - [State machines](#state-machines)
 - [What lands on disk](#what-lands-on-disk)
-- [Planned CLI](#planned-cli)
+- [CLI](#cli)
 - [Terminal dashboard](#terminal-dashboard)
 - [Configuration](#configuration)
 - [Output files](#output-files)
@@ -317,7 +317,7 @@ Corruption detection is realistic about what is possible upfront: a quick check 
 
 Ctrl+C does a graceful shutdown: stop starting new clips, terminate the active FFmpeg process group, clean up the active `.part` file, leave completed clips untouched, commit the `INTERRUPTED` state to the database, and exit with code 130.
 
-Resume (`clipforge resume <job>`, or rerunning the same command) then:
+Resume (`clipforge resume <input> [--output DIR]`, or rerunning `split` on the same job) then:
 
 1. Loads the job from SQLite
 2. Checks the input fingerprint and refuses if the source file changed
@@ -400,38 +400,38 @@ SQLite runs in WAL mode with foreign keys on and `synchronous=NORMAL`, so a cras
 
 State changes commit in a single transaction before the file rename happens. If the database itself is ever damaged, `clipforge verify` rebuilds state from `manifest.json` and the files on disk. Full FFmpeg stderr goes to per-job logs; the database keeps only a bounded tail so it cannot balloon.
 
-## Planned CLI
+## CLI
 
-Built with Typer: subcommands, auto-help, shell completion.
+Built with Typer: 16 subcommands, auto-help, shell completion.
 
 | Command | Function |
 |---|---|
 | `clipforge info` | System and version information |
 | `clipforge doctor` | FFmpeg, FFprobe, codec, libvmaf, VAAPI diagnostics |
-| `clipforge probe <file>` | Video metadata and compatibility report |
+| `clipforge probe <file>` | Video metadata and compatibility report (`--deep-scan`, `--json`) |
 | `clipforge split <file>` | Split and encode; `--dry-run` plans only |
-| `clipforge batch <dir>` | Multiple videos |
-| `clipforge queue` | Queue list, pause, priority |
-| `clipforge status [job]` | Job and clip status |
-| `clipforge resume <job>` | Resume an interrupted job |
-| `clipforge retry <job>` | Selective retry (`--failed`, `--needs-review`) |
-| `clipforge reprocess <job>` | Re-encode specific clips (`--clip 17`, `--clips 17-25`) |
-| `clipforge verify <job>` | Output integrity check (`--deep` for full decode) |
-| `clipforge cancel <job>` | Cancel a job |
-| `clipforge report <job>` | Print or export the report |
-| `clipforge config` | Show, edit, validate config |
-| `clipforge benchmark <file>` | Encode a few sample clips, report time, size, RAM, temperature |
-| `clipforge clean` | Remove orphan temp files |
+| `clipforge batch <paths...>` | Multiple videos and folders (`--recursive`, `--yes`) |
+| `clipforge queue` | Queue list, pause, resume, priority |
+| `clipforge status [input]` | Job and clip status (`--job-id`, `--json`) |
+| `clipforge resume <input>` | Resume an interrupted job (`--output`, `--deep-verify`) |
+| `clipforge retry <input>` | Selective retry (`--failed`, `--needs-review`, `--profile`) |
+| `clipforge reprocess <input>` | Re-encode specific clips (`--clip N`, `--clips A-B`, `--force`) |
+| `clipforge verify <input>` | Output integrity check (`--deep`, `--rebuild`) |
+| `clipforge cancel [input]` | Cancel a paused or interrupted job (`--job-id`) |
+| `clipforge report [input]` | Print or export the report (`--job-id`, `--export`, `--json`) |
+| `clipforge config` | Show and validate config (`--path`, `--file`, `--json`) |
+| `clipforge benchmark [input]` | Encode sample clips, report time, size, RAM, temperature |
+| `clipforge clean [dir]` | Remove orphan temp files (`--input`, `--dry-run`) |
 
-Completed clips are protected by default: re-encoding one requires an explicit `--clip N`, and a fresh output replaces the old one only after the new version passes verification. Reprocessing an input whose fingerprint changed is refused, with `--relocate /new/path.mp4` available after a move.
+Completed clips are protected by default: re-encoding one requires an explicit `--clip N --force`, and a fresh output replaces the old one only after the new version passes verification. Reprocessing or retrying an input whose fingerprint changed is refused.
 
 ```bash
 clipforge probe video.mp4
 clipforge split video.mp4 --duration 10 --max-size 4MiB --dry-run
 clipforge split video.mp4 --duration 10 --max-size 4MiB --output ./converted
 clipforge batch ./videos/ --recursive --duration 10 --max-size 4MiB
-clipforge retry 12 --failed
-clipforge reprocess 12 --clip 17 --profile best
+clipforge retry video.mp4 --output ./converted --failed
+clipforge reprocess video.mp4 --output ./converted --clip 17 --force --profile best
 ```
 
 Exit codes, for scripting:
@@ -538,22 +538,33 @@ Hardware acceleration is off by default. Hardware VP9 encoders usually trade qua
 
 ```json
 {
-  "input": "holiday_video.mp4",
-  "input_fingerprint": "sha256:...",
-  "clip_duration_seconds": 10,
+  "job_id": 1,
+  "input_path": "/path/to/holiday_video.mp4",
+  "state": "COMPLETED",
+  "clip_count": 60,
+  "total_clips": 60,
+  "completed_clips": 60,
+  "failed_clips": 0,
+  "review_clips": 0,
   "clips": [
     {
       "index": 1,
-      "file": "clip_0001.webm",
-      "start": 0.0,
-      "end": 10.0,
+      "path": "/path/to/holiday_video/clip_0001.webm",
+      "start_us": 0,
+      "duration_us": 10000000,
       "size_bytes": 3741920,
       "sha256": "...",
-      "status": "COMPLETED",
+      "state": "COMPLETED",
+      "crf": 32,
+      "two_pass": false,
       "size_attempts": 1,
       "fault_retries": 0,
-      "degraded": null,
-      "quality": { "metric": "ssim", "score": 0.967 }
+      "total_encodes": 1,
+      "degradation": [],
+      "quality_metric": "ssim",
+      "quality_score": 0.967,
+      "quality_threshold": 0.95,
+      "error": null
     }
   ]
 }
@@ -563,20 +574,22 @@ Hardware acceleration is off by default. Hardware VP9 encoders usually trade qua
 
 ```json
 {
-  "input": "holiday_video.mp4",
-  "duration_seconds": 600,
-  "clip_duration_seconds": 10,
+  "job_id": 1,
+  "input_path": "/path/to/holiday_video.mp4",
+  "output_dir": "/path/to/holiday_video",
+  "state": "COMPLETED_WITH_ISSUES",
   "expected_clips": 60,
   "completed_clips": 58,
-  "needs_review_clips": 1,
+  "review_clips": 1,
   "failed_clips": 1,
-  "failed_details": [
-    { "index": 17, "class": "permanent", "code": "DECODE_ERROR", "attempts": 1 }
+  "failures": [
+    { "index": 17, "state": "FAILED", "error": "Invalid data found when processing input", "quality_metric": null, "quality_score": null }
   ],
   "total_encodes": 71,
-  "largest_clip_bytes": 4012331,
-  "total_time_seconds": 1388,
-  "degraded_clips": 0
+  "largest_clip": { "index": 42, "path": "/path/to/holiday_video/clip_0042.webm", "size_bytes": 3912331 },
+  "total_time_seconds": 1388.42,
+  "degraded_clips": 0,
+  "recovery_command": "clipforge retry \"/path/to/holiday_video.mp4\" --output \"/path/to/holiday_video\" --failed"
 }
 ```
 
@@ -600,18 +613,18 @@ ClipForge/
 │   ├── core/           # models, config, errors, constants
 │   ├── probe/          # ffprobe wrapper, metadata, compatibility report
 │   ├── planner/        # boundary calculation, tail policy, feasibility
-│   ├── encoding/       # ffmpeg command builder, profiles, runner, progress parser
+│   ├── encoding/       # ffmpeg command builder, profiles, runner, progress parser, verify
 │   ├── optimizer/      # budget, size loop, ladder, quality metrics
 │   ├── manager/        # FTJM: scheduler, retry, error classifier, recovery, locks
 │   ├── storage/        # SQLite, migrations, manifest writer
-│   ├── monitoring/     # CPU/RAM/disk/thermal, Rich dashboard
+│   ├── monitoring/     # CPU/RAM/disk/thermal, Rich dashboard, rotating logs, counters
 │   ├── reporting/      # report.json, terminal summaries
 │   └── utils/          # paths, hashing, fsync/atomic helpers, time utils
 ├── tests/
 │   ├── unit/
 │   ├── integration/
 │   └── fixtures/       # generated test videos (built by script, not committed)
-├── scripts/            # make_fixtures.sh, benchmark helpers
+├── scripts/            # make_fixtures.sh
 ├── docs/
 ├── pyproject.toml
 ├── README.md
