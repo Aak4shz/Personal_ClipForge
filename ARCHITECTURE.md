@@ -7,8 +7,8 @@
 | **Owner** | Aakash |
 | **Sources** | Master Blueprint v2.0, [PRD.md](PRD.md) |
 | **Companion docs** | [README.md](README.md) |
-| **Last updated** | 2026-11-12 |
-| **Build status** | Phase 1 of 15 done (2026-11-14); everything below describes the v1.0 target |
+| **Last updated** | 2026-12-02 |
+| **Build status** | Phase 14 of 15 done (2026-12-02); Phase 15 packaging remaining |
 
 This document explains how ClipForge is put together: the runtime model, every module and its files, how data moves through a job, how the storage layer is designed, where every file lands on disk, and which technologies carry which responsibility. The PRD says *what* the product must do; this document says *how* it is shaped to do it.
 
@@ -134,10 +134,11 @@ The foundation package. Everything else imports from here; it imports from nothi
 
 | File | Responsibility |
 |---|---|
-| `models.py` | Typed models: `JobSpec`, `ClipSpec`, `ClipResult`, `AttemptRecord`, `ProbeData`, `CompatibilityReport`. Plain data, no behavior |
-| `config.py` | pydantic settings model, YAML load, precedence merge (CLI flags over file over defaults), validation errors that name the offending key |
+| `config.py` | pydantic settings model, YAML load, precedence merge (CLI flags over file over defaults), validation errors that name the offending key, plus hardware recommendation helper |
 | `errors.py` | The exception hierarchy: `ClipForgeError` base; `UsageError`, `DependencyError`, `FatalJobError`, `TransientFault`, `PermanentClipError`, `OversizeResult`, `QualityGateFail` |
-| `constants.py` | State names, counter caps (4 size, 3 faults, 8 total encodes), the 4 MiB limit, the 5% margin, exit codes, delay schedule |
+| `constants.py` | State names, transition tables, counter caps (4 size, 3 faults, 8 total encodes), the 4 MiB limit, the 5% margin, exit codes, delay schedule |
+
+Typed dataclasses live alongside the domain modules that own them (`ProbeData` in `probe/metadata.py`, `JobPlan` in `planner/plan.py`, `ClipResult` and `JobResult` in `manager/scheduler.py`).
 
 **Failure behavior:** config errors and usage errors never start a job. A `FatalJobError` raised anywhere propagates to the FTJM, which pauses the job and protects completed clips.
 
@@ -178,8 +179,9 @@ The CLI layer parses, validates, hands a fully-typed `JobSpec` to the FTJM, and 
 |---|---|
 | `builder.py` | Builds the FFmpeg argument list for one clip: input seek, duration, maps, video codec settings, pixel format, audio settings, output format. The single place where command construction happens |
 | `profiles.py` | The three profiles (`fast`, `balanced`, `best`) as concrete settings: deadline, cpu-used, passes, plus shared settings (`-row-mt 1`, tile columns by resolution, `-auto-alt-ref 1`, adaptive `lag-in-frames`) |
-| `runner.py` | Spawns the subprocess with the argument list, enforces the watchdog (`max(60 s, duration × timeout_factor)`), performs the SIGTERM then SIGKILL ladder, collects exit code, size, and a bounded stderr tail |
+| `runner.py` | Spawns the subprocess with the argument list, enforces the watchdog (`max(60 s, duration × timeout_factor)`), performs the SIGTERM then SIGKILL ladder, collects exit code, size, peak RAM, and a bounded stderr tail |
 | `progress.py` | Parses `-progress pipe:1` frames; feeds stall detection and the dashboard |
+| `verify.py` | Tier 0 FFprobe validity check (container, codecs, dimensions, duration, size cap, timing tolerance) |
 
 **Failure behavior:** every non-zero exit returns to the FTJM as a structured result, never an exception mid-encode. The runner cleans up its own `.part` file on failure.
 
@@ -224,8 +226,10 @@ The largest module and the only one that knows the whole job picture.
 
 | File | Responsibility |
 |---|---|
-| `sampler.py` | psutil for CPU, RAM, and disk free; `/sys/class/thermal` for temperature; disk space check before every clip |
+| `sampler.py` | psutil for CPU, RAM, and disk free; `/sys/class/thermal` for temperature; RAM guard, thermal cooldown, and pre-flight / runtime disk guards |
 | `dashboard.py` | Rich `Live` renderer: progress, ETA, current clip, attempt counters, size against budget, vitals. Falls back to plain lines without a TTY |
+| `logs.py` | Rotating `application.log`, `errors.log`, and per-job logs with `0600`/`0700` permissions, plus `bound_stderr_tail` (2 KiB DB cap) |
+| `counters.py` | Counter snapshot and invariant check (`completed + active + pending + failed + review = total`) |
 
 **Failure behavior:** monitoring never kills a job on its own; it feeds the RAM guard and thermal pause decisions to the FTJM. If psutil is unavailable, the dashboard degrades, the job continues.
 
@@ -446,26 +450,26 @@ Personal_ClipForge/
 │       │   ├── __init__.py           # package docstring; assembly lives in main.py
 │       │   ├── main.py               # entry point, global options
 │       │   ├── options.py            # shared option definitions
+│       │   ├── inputs.py             # batch input expansion and filtering
 │       │   ├── exit_codes.py         # exit code constants
 │       │   └── commands/
-│       │       ├── split.py          # split + batch entry
+│       │       ├── split.py          # single-video split + dry-run
 │       │       ├── probe.py          # metadata + compatibility report
 │       │       ├── batch.py          # multi-video jobs
 │       │       ├── resume.py         # interrupted job continuation
 │       │       ├── retry.py          # --failed / --needs-review
 │       │       ├── reprocess.py      # --clip N / --clips A-B
-│       │       ├── verify.py         # integrity check (--deep)
+│       │       ├── verify.py         # integrity check (--deep, --rebuild)
 │       │       ├── status.py         # job + clip status
-│       │       ├── queue.py          # list, pause, priority
+│       │       ├── queue.py          # list, pause, resume, priority
 │       │       ├── report.py         # print/export report
-│       │       ├── config.py         # show/edit/validate
+│       │       ├── config.py         # show/validate config
 │       │       ├── benchmark.py      # hardware profiling
 │       │       ├── doctor.py         # dependency diagnostics
 │       │       ├── clean.py          # orphan .part cleanup
 │       │       ├── cancel.py         # cancel a job
 │       │       └── info.py           # version + system info
 │       ├── core/
-│       │   ├── models.py             # JobSpec, ClipSpec, ProbeData, ...
 │       │   ├── config.py             # pydantic settings, YAML load, merge
 │       │   ├── errors.py             # exception hierarchy
 │       │   └── constants.py          # caps, limits, states, exit codes
@@ -476,12 +480,14 @@ Personal_ClipForge/
 │       ├── planner/
 │       │   ├── boundaries.py         # integer µs, half-open intervals
 │       │   ├── tail.py               # keep / merge / drop policy
-│       │   └── feasibility.py        # bpp class estimate
+│       │   ├── feasibility.py        # bpp class estimate
+│       │   └── plan.py               # JobPlan orchestrator
 │       ├── encoding/
 │       │   ├── builder.py            # FFmpeg argument construction
 │       │   ├── profiles.py           # fast / balanced / best
 │       │   ├── runner.py             # subprocess + watchdog + kill ladder
-│       │   └── progress.py           # -progress pipe parser
+│       │   ├── progress.py           # -progress pipe parser
+│       │   └── verify.py             # Tier 0 ffprobe verification
 │       ├── optimizer/
 │       │   ├── budget.py             # target math, audio subtraction
 │       │   ├── size_loop.py          # recalc, two-pass promotion
@@ -500,8 +506,10 @@ Personal_ClipForge/
 │       │   ├── repo.py               # queries for jobs/clips/attempts
 │       │   └── manifest.py           # atomic manifest writer
 │       ├── monitoring/
-│       │   ├── sampler.py            # psutil + sysfs sampling
-│       │   └── dashboard.py          # Rich Live renderer
+│       │   ├── sampler.py            # psutil + sysfs + RAM/disk/thermal guards
+│       │   ├── dashboard.py          # Rich Live renderer
+│       │   ├── logs.py               # rotating logs + bound_stderr_tail
+│       │   └── counters.py           # counter invariant checks
 │       ├── reporting/
 │       │   ├── report.py             # report.json builder
 │       │   └── summary.py            # terminal summary
@@ -512,25 +520,10 @@ Personal_ClipForge/
 │           └── timeutil.py           # µs math, formatting
 ├── tests/
 │   ├── unit/
-│   │   ├── test_boundaries.py        # the heaviest test file, by design
-│   │   ├── test_budget.py            # the worked example as a test
-│   │   ├── test_recalc.py            # always ≥ 3% lower
-│   │   ├── test_tail.py              # tail policy cases
-│   │   ├── test_classifier.py        # stderr samples → classes
-│   │   ├── test_states.py            # legal/illegal transitions
-│   │   └── test_counters.py          # caps: 4 / 3 / 8
-│   ├── integration/
-│   │   ├── test_resume.py            # Ctrl+C mid-encode
-│   │   ├── test_kill.py              # kill -9 on ffmpeg
-│   │   ├── test_diskfull.py          # tmpfs exhaustion
-│   │   ├── test_duplicate.py         # lock + duplicate prompt
-│   │   ├── test_db_corrupt.py        # rebuild from manifest
-│   │   └── test_corrupt_region.py    # containment
-│   └── fixtures/                     # generated videos, never committed
+│   └── integration/
 ├── scripts/
-│   ├── make_fixtures.sh              # lavfi-generated test videos
-│   └── bench_helpers.sh              # benchmark support
-├── docs/                             # man page source, design notes
+│   └── make_fixtures.sh              # lavfi-generated test videos
+├── docs/                             # design specs, plans, man page source
 ├── pyproject.toml                    # PEP 621 packaging, deps, tool config
 ├── README.md
 ├── PRD.md
