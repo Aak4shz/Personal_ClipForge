@@ -46,6 +46,7 @@ def plan_job(
     audio_channels_policy: str = "keep",
     target_bytes: int = TARGET_CLIP_SIZE_BYTES,
     source_start_us: int = 0,
+    source_end_us: int | None = None,
 ) -> JobPlan:
     """Plan the splitting of a media file without performing any encode (Phase 3).
 
@@ -86,7 +87,7 @@ def plan_job(
     if start_time_spec is not None:
         range_start_us = parse_time_to_microseconds(start_time_spec)
 
-    range_end_us = source_total_us
+    range_end_us = source_end_us if source_end_us is not None else source_total_us
     if end_time_spec is not None:
         range_end_us = parse_time_to_microseconds(end_time_spec)
 
