@@ -11,6 +11,8 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from clipforge.utils.paths import ensure_private_dir, ensure_private_file
+
 
 def _connect(db_path: Path) -> sqlite3.Connection:
     """Open a SQLite connection with the project's mandatory pragmas.
@@ -19,8 +21,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     - foreign_keys=ON: referential integrity enforced by the database
     - synchronous=NORMAL: durable enough for WAL, not fsync-per-commit slow
     """
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(db_path.parent)
     conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+    ensure_private_file(db_path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
@@ -44,9 +47,11 @@ def connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     try:
         conn.execute("BEGIN")
         yield conn
-        conn.execute("COMMIT")
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     finally:
         conn.close()
@@ -61,7 +66,9 @@ def transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
     try:
         conn.execute("BEGIN")
         yield
-        conn.execute("COMMIT")
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
