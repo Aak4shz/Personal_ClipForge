@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 from types import TracebackType
 
+from clipforge.core.errors import UsageError
+
 
 class JobLock:
     """Exclusive lock on an output folder, held for the life of a job run.
@@ -56,13 +58,11 @@ class JobLock:
                 self._fd = None
 
 
-class JobLockedError(Exception):
+class JobLockedError(UsageError):
     """Raised when a second process tries to run on a locked output folder."""
 
     def __init__(self, message: str, meaning: str = "", fix: str = "") -> None:
-        super().__init__(message)
-        self.meaning = meaning
-        self.fix = fix
+        super().__init__(what=message, meaning=meaning, fix=fix)
 
 
 def duplicate_detected(db_path: Path, input_path: Path, output_dir: Path) -> tuple[int, str] | None:
