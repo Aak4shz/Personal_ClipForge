@@ -24,14 +24,16 @@ from clipforge.core.constants import (
     ExitCode,
     JobState,
 )
+from clipforge.core.errors import FatalJobError
 from clipforge.encoding.builder import build_clip_command
 from clipforge.encoding.profiles import calculate_lag_in_frames
 from clipforge.encoding.progress import ProgressFrame
 from clipforge.encoding.runner import detect_vaapi_device, run_encode
 from clipforge.encoding.verify import verify_clip
-from clipforge.manager.classifier import classify
+from clipforge.manager.classifier import FaultClass, classify
 from clipforge.manager.locks import JobLock
 from clipforge.monitoring.counters import assert_counter_invariant
+from clipforge.monitoring.logs import bound_stderr_tail, configure_job_logger
 from clipforge.monitoring.sampler import (
     DiskFullError,
     apply_ram_guard,
@@ -61,6 +63,7 @@ from clipforge.optimizer.size_loop import (
 )
 from clipforge.planner.plan import JobPlan
 from clipforge.probe.metadata import ProbeData
+from clipforge.reporting.report import build_job_report, write_report
 from clipforge.storage.manifest import write_manifest
 from clipforge.storage.repo import (
     append_attempt,
@@ -68,13 +71,20 @@ from clipforge.storage.repo import (
     insert_clip,
     load_job,
     load_job_clips,
+    log_event,
     set_job_counts,
     set_job_state,
     update_clip_state,
 )
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish
-from clipforge.utils.hashing import fingerprint
+from clipforge.utils.hashing import fingerprint, sha256_file
+from clipforge.utils.paths import (
+    ensure_contained_path,
+    ensure_private_dir,
+    ensure_private_file,
+    validate_output_dir,
+)
 
 
 def _clean_passlogs(tmp_dir: Path, clip_filename: str) -> None:
@@ -167,6 +177,7 @@ def run_job(
     Returns:
         JobResult summarizing the outcome of all clips.
     """
+    validate_output_dir(plan.input_path, output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = output_dir / ".clipforge_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -206,23 +217,31 @@ def _run_job_locked(
     # Pre-flight disk guard (Phase 9): refuse jobs that cannot fit on disk.
     assert_disk_fit(output_dir, plan.clip_count, config.output.max_size)
 
+    job_started_at = time.monotonic()
+    processing_snapshot = config.processing.model_dump()
+    processing_snapshot["clip_duration_seconds"] = plan.clip_duration_us / 1_000_000.0
     config_snapshot = {
-        "processing": config.processing.model_dump(),
+        "processing": processing_snapshot,
         "output": config.output.model_dump(),
         "optimizer": config.optimizer.model_dump(),
         "quality": config.quality.model_dump(),
         "fault_tolerance": config.fault_tolerance.model_dump(),
         "performance": config.performance.model_dump(),
+        "range": {
+            "start_us": plan.source_start_us,
+            "end_us": plan.source_start_us + plan.total_duration_us,
+        },
         "input_fingerprint": fingerprint(plan.input_path),
     }
 
     # Ensure schema exists before any DB write (RULE-22)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(db_path.parent)
     _schema_conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
     try:
         init_schema(_schema_conn)
     finally:
         _schema_conn.close()
+    ensure_private_file(db_path)
 
     # Create or load the job row (RULE-27: config snapshot per job)
     if job_id is None:
@@ -237,11 +256,58 @@ def _run_job_locked(
             raise ValueError(f"job {job_id} not found in database")
         set_job_state(db_path, job_id, JobState.PROCESSING)
 
+    logger, close_logger = configure_job_logger(config.paths.logs, job_id)
+    logger.info(
+        "job %d started: input=%s output=%s clips=%d profile=%s",
+        job_id,
+        plan.input_path,
+        output_dir,
+        plan.clip_count,
+        config.output.profile,
+    )
+    log_event(
+        db_path,
+        job_id,
+        "job_started",
+        f"started {plan.clip_count} clips into {output_dir}",
+    )
+
     clip_results: list[ClipResult] = []
+    clip_hashes: dict[int, str] = {}
     padding = max(4, len(str(plan.clip_count)))
     job_state = JobState.PROCESSING
     part_path: Path | None = None
     interrupted_count = 0
+
+    def _clip_manifest_records() -> list[dict[str, object]]:
+        records: list[dict[str, object]] = []
+        for c in clip_results:
+            sha: str | None = clip_hashes.get(c.index)
+            if sha is None and c.output_path is not None and c.output_path.is_file():
+                sha = sha256_file(c.output_path)
+                clip_hashes[c.index] = sha
+            records.append(
+                {
+                    "index": c.index,
+                    "start_us": c.start_us,
+                    "duration_us": c.duration_us,
+                    "state": c.state.value,
+                    "size_bytes": c.size_bytes,
+                    "path": str(c.output_path) if c.output_path else None,
+                    "sha256": sha,
+                    "crf": c.crf,
+                    "two_pass": c.two_pass,
+                    "size_attempts": c.size_attempts,
+                    "fault_retries": c.fault_retries,
+                    "total_encodes": c.total_encodes,
+                    "error": c.error_message,
+                    "degradation": list(c.degradation),
+                    "quality_metric": c.quality_metric,
+                    "quality_score": c.quality_score,
+                    "quality_threshold": c.quality_threshold,
+                }
+            )
+        return records
 
     # Hardware acceleration (FR-ENC-08): off by default; probe VAAPI only when requested.
     vaapi_device: Path | None = (
@@ -340,8 +406,8 @@ def _run_job_locked(
                 )
 
             clip_filename = f"clip_{clip_idx:0{padding}d}.webm"
-            part_path = tmp_dir / f"{clip_filename}.part"
-            final_path = output_dir / clip_filename
+            part_path = ensure_contained_path(tmp_dir, tmp_dir / f"{clip_filename}.part")
+            final_path = ensure_contained_path(output_dir, output_dir / clip_filename)
             passlog_prefix = tmp_dir / f"{clip_filename}_passlog"
 
             # Insert clip row as PENDING (DB commit before any filesystem work).
@@ -472,9 +538,24 @@ def _run_job_locked(
                         "success" if pass1_res.success else "failed",
                         crf=current_crf,
                         duration_seconds=clip_duration_sec,
-                        stderr_tail=pass1_res.stderr_tail,
+                        stderr_tail=bound_stderr_tail(pass1_res.stderr_tail),
+                    )
+                    logger.info(
+                        "job %d clip %d attempt %d type=pass1 crf=%d result=%s",
+                        job_id,
+                        clip_idx,
+                        attempt_number,
+                        current_crf,
+                        "success" if pass1_res.success else "failed",
                     )
                     if not pass1_res.success:
+                        logger.error(
+                            "job %d clip %d pass1 failed (exit=%s):\n%s",
+                            job_id,
+                            clip_idx,
+                            pass1_res.exit_code,
+                            pass1_res.stderr_tail,
+                        )
                         _clean_passlogs(tmp_dir, clip_filename)
                         if (
                             fault_retries < config.fault_tolerance.fault_retries
@@ -564,23 +645,85 @@ def _run_job_locked(
                     size_bytes=encode_res.size_bytes,
                     crf=current_crf,
                     duration_seconds=clip_duration_sec,
-                    stderr_tail=encode_res.stderr_tail,
+                    stderr_tail=bound_stderr_tail(encode_res.stderr_tail),
+                )
+                logger.info(
+                    "job %d clip %d attempt %d type=encode crf=%d bps=%d "
+                    "two_pass=%s result=%s size=%d",
+                    job_id,
+                    clip_idx,
+                    attempt_number,
+                    current_crf,
+                    current_video_bps,
+                    is_two_pass,
+                    "success" if encode_res.success else "failed",
+                    encode_res.size_bytes,
                 )
 
                 if not encode_res.success:
                     if attempt_vaapi:
                         # Fallback to software libvpx-vp9 when VAAPI fails (FR-ENC-08).
                         vaapi_failed_fallback = True
+                        log_event(
+                            db_path,
+                            job_id,
+                            "vaapi_fallback",
+                            f"clip {clip_idx}: VAAPI failed, falling back to libvpx-vp9",
+                            clip_index=clip_idx,
+                        )
+                        logger.warning(
+                            "job %d clip %d VAAPI failed, falling back to software libvpx-vp9",
+                            job_id,
+                            clip_idx,
+                        )
                         part_path.unlink(missing_ok=True)
                         continue
 
                     # Classify first: act only after we know what kind of
                     # failure this is (RULE-11, FR-FT-04).
                     fault = classify(encode_res.exit_code, encode_res.stderr_tail)
+                    log_event(
+                        db_path,
+                        job_id,
+                        "fault_classified",
+                        (
+                            f"clip {clip_idx}: class={fault.clip_class} "
+                            f"exit={encode_res.exit_code} {fault.meaning}"
+                        ),
+                        clip_index=clip_idx,
+                    )
+                    logger.error(
+                        "job %d clip %d encode failed (class=%s exit=%s): %s\n%s",
+                        job_id,
+                        clip_idx,
+                        fault.clip_class,
+                        encode_res.exit_code,
+                        fault.meaning,
+                        encode_res.stderr_tail,
+                    )
+                    if fault.clip_class == FaultClass.FATAL_JOB:
+                        part_path.unlink(missing_ok=True)
+                        update_clip_state(
+                            db_path,
+                            job_id,
+                            clip_idx,
+                            ClipState.PENDING,
+                            size_attempts=size_attempts,
+                            fault_retries=fault_retries,
+                            total_encodes=total_encodes,
+                            two_pass=is_two_pass,
+                            crf=current_crf,
+                            error_message=f"fatal job fault: {fault.meaning}",
+                            degradation=degradation_state.steps_applied,
+                        )
+                        set_job_state(db_path, job_id, JobState.PAUSED)
+                        raise FatalJobError(
+                            what=f"fatal encode error on clip {clip_idx}: {fault.meaning}",
+                            meaning="completed clips are intact and the job has been paused",
+                            fix=fault.fix or "fix the system issue, then run `clipforge resume`",
+                        )
                     if not fault.retryable:
-                        # Permanent clip error or fatal job error: never retry
-                        # (RULE-14). Permanent clips mark FAILED and the job
-                        # continues; fatal errors propagate to stop the job.
+                        # Permanent clip error: never retry (RULE-14).
                         clip_state = ClipState.FAILED
                         error_msg = f"encode failed: {fault.meaning}"
                         part_path.unlink(missing_ok=True)
@@ -823,22 +966,29 @@ def _run_job_locked(
                     f"completed={completed_n} failed={failed_n} review={review_n} "
                     f"exceeds total={plan.clip_count}"
                 )
-            assert_counter_invariant(
-                plan.clip_count, completed_n, 0, pending_n, failed_n, review_n
-            )
+            assert_counter_invariant(plan.clip_count, completed_n, 0, pending_n, failed_n, review_n)
             set_job_counts(db_path, job_id, plan.clip_count, completed_n, failed_n, review_n)
+            logger.info(
+                "job %d clip %d finished: state=%s size=%d encodes=%d crf=%d",
+                job_id,
+                result.index,
+                result.state.value,
+                result.size_bytes,
+                result.total_encodes,
+                result.crf,
+            )
 
-            clip_record = {
-                "index": result.index,
-                "state": result.state.value,
-                "size_bytes": result.size_bytes,
-                "path": str(result.output_path) if result.output_path else None,
-                "error": result.error_message,
-                "degradation": list(result.degradation),
-                "quality_metric": result.quality_metric,
-                "quality_score": result.quality_score,
-            }
-            write_manifest(output_dir, job_id, cast(list[dict[str, object]], [clip_record]))
+            write_manifest(
+                output_dir,
+                job_id,
+                _clip_manifest_records(),
+                input_path=str(plan.input_path),
+                state=job_state.value,
+                total_clips=plan.clip_count,
+                completed_clips=completed_n,
+                failed_clips=failed_n,
+                review_clips=review_n,
+            )
 
             if on_clip_done:
                 on_clip_done(result)
@@ -848,6 +998,7 @@ def _run_job_locked(
         # A second Ctrl+C during this cleanup exits immediately (Phase 9).
         interrupted_count += 1
         if interrupted_count >= 2:
+            close_logger()
             raise SystemExit(ExitCode.INTERRUPTED.value) from None
         if part_path and part_path.exists():
             part_path.unlink(missing_ok=True)
@@ -857,6 +1008,10 @@ def _run_job_locked(
             for p in tmp_dir.glob("*_passlog*"):
                 p.unlink(missing_ok=True)
         job_state = JobState.INTERRUPTED
+        logger.warning("job %d interrupted by user", job_id)
+    except Exception:
+        close_logger()
+        raise
 
     # Remove temporary directory if empty
     try:
@@ -887,6 +1042,49 @@ def _run_job_locked(
     # Commit final job state to the database
     set_job_state(db_path, job_id, job_state)
     set_job_counts(db_path, job_id, plan.clip_count, completed, failed, review)
+    log_event(
+        db_path,
+        job_id,
+        "job_finished",
+        f"state={job_state.value} completed={completed} failed={failed} review={review}",
+    )
+
+    final_records = _clip_manifest_records()
+    write_manifest(
+        output_dir,
+        job_id,
+        final_records,
+        input_path=str(plan.input_path),
+        state=job_state.value,
+        total_clips=plan.clip_count,
+        completed_clips=completed,
+        failed_clips=failed,
+        review_clips=review,
+    )
+    report_payload = build_job_report(
+        job_id=job_id,
+        input_path=plan.input_path,
+        output_dir=output_dir,
+        state=job_state,
+        total_clips=plan.clip_count,
+        completed_clips=completed,
+        failed_clips=failed,
+        review_clips=review,
+        elapsed_seconds=time.monotonic() - job_started_at,
+        clips=final_records,
+    )
+    write_report(output_dir, report_payload)
+
+    logger.info(
+        "job %d finished: state=%s completed=%d failed=%d review=%d elapsed=%.2fs",
+        job_id,
+        job_state.value,
+        completed,
+        failed,
+        review,
+        time.monotonic() - job_started_at,
+    )
+    close_logger()
 
     return JobResult(
         input_path=plan.input_path,
