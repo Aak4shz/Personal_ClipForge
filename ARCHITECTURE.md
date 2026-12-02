@@ -97,7 +97,7 @@ One process owns a job from start to finish. FFmpeg and FFprobe are subprocesses
 ### Process tree
 
 ```text
-clipforge split video.mp4            python, main process
+psclip split video.mp4            python, main process
 ├── ffprobe -show_format -show_streams   input analysis (once per input)
 ├── ffmpeg -ss ... clip_0001.part        clip encode (one at a time)
 │     └── watchdog: SIGTERM at timeout, SIGKILL 5 s later
@@ -122,7 +122,7 @@ The GIL is irrelevant here because the heavy work runs in subprocesses. Python's
 
 ### Job lifetime
 
-A job runs in one process from `clipforge split` to the final report. Interruption (Ctrl+C, crash, power loss) leaves the database holding the truth; the next `resume` or rerun of the same command continues from it. Two processes cannot share a job: the output folder carries an `flock`.
+A job runs in one process from `psclip split` to the final report. Interruption (Ctrl+C, crash, power loss) leaves the database holding the truth; the next `resume` or rerun of the same command continues from it. Two processes cannot share a job: the output folder carries an `flock`.
 
 ## 4. Module reference
 
@@ -391,7 +391,7 @@ sequenceDiagram
     participant D as Disk
 
     Note over M: job dies at clip 48 of 60
-    U->>M: clipforge resume 12
+    U->>M: psclip resume 12
     M->>S: load job, check input fingerprint
     S-->>M: fingerprint matches
     M->>D: quick-verify each COMPLETED clip
@@ -523,7 +523,7 @@ Personal_ClipForge/
 │   └── integration/
 ├── scripts/
 │   └── make_fixtures.sh              # lavfi-generated test videos
-├── docs/                             # design specs, plans, clipforge.1 man page
+├── docs/                             # design specs, plans, psclip.1 man page
 ├── PKGBUILD                          # Arch Linux package definition
 ├── CHANGELOG.md                      # release history
 ├── pyproject.toml                    # PEP 621 packaging, deps, tool config
@@ -682,7 +682,7 @@ No network at runtime, argument-list subprocesses only, output containment again
 | `libvmaf` (inside an FFmpeg build) | No | Tier 2 quality metric; its absence demotes the product to SSIM/PSNR, detected by `doctor` |
 | `lavfi` sources | No | Test fixture generation only (`testsrc2`, `sine`, `noise`) |
 
-`clipforge doctor` is the contract for all of this: it reports exactly which of these the installed FFmpeg build provides, because FFmpeg feature sets vary by build.
+`psclip doctor` is the contract for all of this: it reports exactly which of these the installed FFmpeg build provides, because FFmpeg feature sets vary by build.
 
 ### Development tooling (planned)
 
@@ -696,7 +696,7 @@ No network at runtime, argument-list subprocesses only, output containment again
 
 | Channel | Form |
 |---|---|
-| PyPI / pipx | `pyproject.toml` (PEP 621), console script `clipforge` |
+| Python packaging | `personal-clipforge` distribution, `psclip` console script declared in `pyproject.toml` |
 | Arch Linux | PKGBUILD, system FFmpeg dependency |
 | Docs | Man page, shell completion scripts |
 
