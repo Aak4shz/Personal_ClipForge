@@ -7,7 +7,7 @@
 | **Maintainer** | Whoever is working: Aakash or any agent |
 | **Repo** | `/home/aakash/Code/Personal_ClipForge` |
 | **Remote** | `https://github.com/Aak4shz/Personal_ClipForge.git` |
-| **Last updated** | 2026-11-30 |
+| **Last updated** | 2026-12-02 |
 
 **Start every session on this project by reading this file.** It is the fastest map of where things stand, and it is written to be read by the next session, the next model, or the next agent with no other context. Everything here is kept current on purpose; trust it, and keep it that way by updating it as you work.
 
@@ -63,23 +63,32 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phase 1 (Foundation) done; Phase 2 (Probe) done; Phase 3 (Plan and dry-run) done; Phase 4 (Encode engine) done; Phase 5 (MVP full run) done; Phase 6 (Smart size control) done; Phase 7 (Quality gates and ladder) done; Phase 8 (Persistence) done; Phase 9 (Resume and recovery) done; Phase 10 (Fault tolerance) done; Phase 11 (Recovery commands) done; Phase 12 (Batch, queue, dashboard) done; Phase 13 (Performance and diagnostics) done |
-| Current phase | Phase 13 (Performance and diagnostics), done |
-| Next action | Phase 14 (Hardening) |
+| Project state | Phases 1 through 14 (including all leftover commands and Phase 14 Hardening) done |
+| Current phase | Phase 14 (Hardening), done |
+| Next action | Phase 15 (Packaging: pipx, PKGBUILD, man page, shell completion) |
 | Blockers | None |
-| Last session | 2026-11-30: completed Phase 13 per the Phase 13 build table:
-- `monitoring/sampler.py`: `DiskFullError(FatalJobError)`, `apply_ram_guard` (halves threads and caps `lag_in_frames <= 8` under RAM pressure), `read_max_temperature_celsius`, `is_thermal_hot`, and `wait_for_thermal_cooldown` on `/sys/class/thermal`
-- `encoding/builder.py` + `encoding/runner.py`: `lag_in_frames` override, `vp9_vaapi` command assembly, `detect_vaapi_device`, and per-encode `peak_ram_mb` tracking
-- `cli/commands/doctor.py`: surfaces `vp9_vaapi encoder` as an optional component
-- `manager/scheduler.py` + `cli/commands/split.py`: `--hw-accel off|auto|vaapi` (default `off`) with automatic fallback to software `libvpx-vp9`, thermal cooldown wait, RAM guard throttling, and runtime disk pause (`JobState.PAUSED` + `DiskFullError`)
-- `cli/commands/benchmark.py` + `core/config.py`: `recommend_performance_settings` derives recommended `output.profile` and `performance.ffmpeg_threads` from benchmark measurements (time, size, peak RAM, temperature) while leaving built-in defaults untouched (RULE-53, RULE-75)
-- tests: `tests/unit/test_phase13_guards.py`, `tests/integration/test_benchmark.py`, updated `tests/integration/test_resume.py`
-evidence: pytest 273 passed; mypy --strict 0 issues in 68 source files; ruff check clean; real CLI `doctor` and `benchmark` verified on host (2.0s 1080p30 clip: balanced@3t 0.61x / 418.7 MiB / 66.0 C; vp9_vaapi@1t 3.21x / 145.3 MiB / 60.0 C) |
-| Coding session plan | Phase 13: performance and diagnostics - complete |
+| Last session | 2026-12-02: completed leftover CLI commands (`status`, `report`, `config`, `clean`), shared CLI options/reporting/logging/manifest/recovery/DB fixes, and Phase 14 (Hardening):
+- `cli/commands/{status,report,config,clean}.py`, `cli/options.py`, `monitoring/logs.py`, `reporting/{report,summary}.py`: implemented all remaining CLI commands, rotating logs (`0600`/`0700` permissions), bounded 2 KiB `stderr_tail`, atomic `report.json` + recovery terminal summaries
+- `cli/commands/{probe,resume,split,batch,benchmark}.py`, `manager/{locks,scheduler}.py`, `storage/{db,repo}.py`, `utils/{hashing,paths}.py`: fixed MKV/WebM integrity check, DB transaction guards, duplicate `split` guard, `JobLockedError(UsageError)` inheritance, `append_attempt` stderr cap, and `run_job` duration snapshot sync
+- `scripts/make_fixtures.sh` + `tests/{conftest.py,unit/test_leftovers.py,integration/test_cli_commands.py,integration/test_hardening_matrix.py}`: full fixture generator, XDG test isolation, `SM-1`..`SM-7` acceptance verification, error/log audit, and docs reconciliation (`README.md`, `ARCHITECTURE.md`, `Phases.md`, `Memory.md`)
+evidence: pytest 286 passed; mypy --strict 0 issues in 72 files; ruff check clean; real CLI smoke run (`make_fixtures.sh` + `probe --deep-scan`, `split`, `status`, `report`, `verify --deep`, `clean`) passed |
+| Coding session plan | Phase 14: hardening - complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-12-02 · Leftovers and Phase 14, Hardening
+
+what: finished the 4 remaining CLI commands (`status`, `report`, `config`, `clean`), reporting/logging modules (`monitoring/logs.py`, `reporting/report.py`, `reporting/summary.py`, `cli/options.py`), security/durability fixes (`paths.py`, `hashing.py`, `manifest.py`, `db.py`, `repo.py`, `locks.py`, `probe.py`, `resume.py`, `split.py`, `scheduler.py`), and Phase 14 Hardening:
+- `scripts/make_fixtures.sh`: synthetic FFmpeg 9 fixture matrix (1080p30/60, 4K, VFR, high-motion, low-light, HDR 10-bit, rotated 90, non-square SAR, audio none/mono/stereo/5.1/7.1, truncated, mid-corrupt TS, special-character filenames, optional 10m SM-4 fixture)
+- Error and log audit: confirmed all CLI-facing errors carry `what`/`meaning`/`fix` (made `JobLockedError` inherit `UsageError`), rotating logs write `0600`/`0700`, and `append_attempt` + scheduler bound `stderr_tail` to 2048 UTF-8 bytes
+- `tests/conftest.py`, `tests/unit/test_leftovers.py`, `tests/integration/test_cli_commands.py`, `tests/integration/test_hardening_matrix.py`: isolated test XDG paths from `~/.local`, tested all CLI commands, media edge-case matrix, and `SM-1`..`SM-7` acceptance contract
+- Reconciled `README.md`, `ARCHITECTURE.md`, `Phases.md`, and `Memory.md` with zero em-dashes
+
+evidence: pytest 286 passed (including `test_mvp_split_sixty_clips_full_run` SM-4, `test_hardening_media_matrix`, `test_acceptance_sm1_to_sm7_contract`); mypy --strict 0 issues in 72 source files; ruff check clean; real CLI end-to-end smoke run passed.
+
+next: Phase 15 (Packaging).
 
 ### 2026-11-30 · Phase 13, Performance and diagnostics
 
@@ -126,13 +135,13 @@ what: completed Phase 11 per the Phase 11 build table:
 
 evidence: pytest 232 passed; mypy --strict 0 issues in 65 files; ruff check clean
 
-next: Phase 12 (Batch, queue, dashboard) — batch splitting, queue processing, and Rich live dashboard per Phases.md.
+next: Phase 12 (Batch, queue, dashboard): batch splitting, queue processing, and Rich live dashboard per Phases.md.
 
 ### 2026-11-28 · Phase 10, Fault tolerance
 
 what: completed Phase 10 per the Phase 10 build table:
 - `manager/classifier.py`: classifies every FFmpeg failure into one of four classes per FR-FT-04 (tunable/transient/permanent_clip/fatal_job); exit codes 137/143 are transient; permanent clip patterns (corrupt/truncated/invalid codec) never retried per RULE-14; fatal patterns (ffmpeg missing/permission denied) stop the job
-- `manager/retry.py`: RetryBudget enforces RULE-15 caps — 3 fault retries, 4 size attempts, 8 total encodes — fixed 2/5/10 s delay schedule via next_fault_delay(); record_fault/record_size/record_encode helpers
+- `manager/retry.py`: RetryBudget enforces RULE-15 caps (3 fault retries, 4 size attempts, 8 total encodes) with fixed 2/5/10 s delay schedule via next_fault_delay(); record_fault/record_size/record_encode helpers
 - `manager/watchdog.py`: ProgressWatchdog stall detection per FR-FT-08 (tick on each progress frame; stalled after stall_seconds)
 - `encoding/runner.py`: integrated stall detection into run_encode polling loop (replaces blocking proc.wait); kill ladder on stall
 - `manager/scheduler.py`: encode-failure path now classifies via classify() before acting (RULE-11); never retries permanent/fatal errors (RULE-14); transient retries within caps (RULE-15)
@@ -140,21 +149,21 @@ what: completed Phase 10 per the Phase 10 build table:
 
 evidence: pytest 217 passed; mypy --strict 0 issues in 65 files; ruff check clean
 
-next: Phase 11 (Recovery commands) — retry, reprocess, verify, cancel per Phases.md.
+next: Phase 11 (Recovery commands): retry, reprocess, verify, cancel per Phases.md.
 
 ### 2026-11-26 · Phase 9, Resume and recovery
 
 what: completed Phase 9 per the Phase 9 build table:
 - `manager/scheduler.py`: graceful interrupt (first Ctrl+C cleans the active encode and removes orphan `.part`/passlog files, second Ctrl+C exits 130 immediately); resume path skips terminal-state clips without re-encoding (RULE-66), reconstructs their ClipResult from DB rows, and leaves completed clips' files untouched; existing clip rows not re-inserted on resume; `run_job` split into `run_job()` + `_run_job_locked()` with `JobLock(output_dir)` held for the job body; pre-flight `assert_disk_fit` plus runtime `free_bytes()` check before every clip
-- `manager/recovery.py`: `prepare_resume(db_path, input_path, output_dir)` — loads job row, re-opens it PROCESSING, resets ENCODING/VERIFYING/RETRYING clips to PENDING, re-PENDING clips whose output file vanished, returns job id + pending clips in index order; `fingerprint_file()` SHA-256 of whole input
-- `cli/commands/resume.py`: `run()` command — validates input, duplicate detection via `job_exists`, fingerprint guard (RULE-26) refusing modified input, `prepare_resume`, then runs `run_job` with `job_id`; handles `--deep-verify`; exit codes per `JobResult` state
+- `manager/recovery.py`: `prepare_resume(db_path, input_path, output_dir)`: loads job row, re-opens it PROCESSING, resets ENCODING/VERIFYING/RETRYING clips to PENDING, re-PENDING clips whose output file vanished, returns job id + pending clips in index order; `fingerprint_file()` SHA-256 of whole input
+- `cli/commands/resume.py`: `run()` command: validates input, duplicate detection via `job_exists`, fingerprint guard (RULE-26) refusing modified input, `prepare_resume`, then runs `run_job` with `job_id`; handles `--deep-verify`; exit codes per `JobResult` state
 - `manager/locks.py`: `JobLock` flock per output folder; `JobLockedError(message, meaning, fix)`; `duplicate_detected()` delegates to `job_exists`
 - `monitoring/sampler.py`: `DiskFullError(message, meaning, fix)`, `estimate_needed_bytes`, `free_bytes`, `assert_disk_fit`
 - tests: `tests/integration/test_resume.py`, `tests/integration/test_diskfull.py`, `tests/integration/test_duplicate.py`
 
 evidence: pytest 186 passed; mypy --strict 0 issues in 62 files; ruff check clean
 
-next: Phase 10 (Fault tolerance) — classifier, counter wiring, retry schedule, watchdog integration, corruption handling per Phases.md.
+next: Phase 10 (Fault tolerance): classifier, counter wiring, retry schedule, watchdog integration, corruption handling per Phases.md.
 
 
 what: completed Phase 7 per the Phase 7 build table:
@@ -169,7 +178,7 @@ what: completed Phase 7 per the Phase 7 build table:
 
 evidence: pytest 141 unit + 25 integration passed (166 total passing for new/modified suite; 141 unit before integration), mypy strict 0 issues in 54 files, ruff check and format clean. All 5 new scheduler tests pass, including mock-interop with `verify_clip` patched by unit tests.
 
-next: Phase 8 (Persistence) — SQLite, schema, repository, manifest per Phases.md.
+next: Phase 8 (Persistence): SQLite, schema, repository, manifest per Phases.md.
 
 - `probe/ffprobe.py`: ffprobe wrapper using argument-list subprocess (RULE-05), filename defense with `--` (RULE-06), typed `FFprobeError` for every failure mode; `run_ffprobe()` returns parsed JSON format+streams
 - `probe/metadata.py`: `ProbeData` with `VideoStreamInfo` (30+ fields: resolution, pix_fmt, color triplet, both FPS as Fractions, VFR flag), `AudioStreamInfo` (sample_rate, channels, layout), `FormatInfo`; `normalize()` pure function for unit testing (RULE-34)
@@ -247,7 +256,7 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 | 11 | Recovery commands | done (2026-11-28) | 2026-11-28 |
 | 12 | Batch, queue, dashboard | done (2026-11-29) | 2026-11-29 |
 | 13 | Performance and diagnostics | done (2026-11-30) | 2026-11-30 |
-| 14 | Hardening | not started | |
+| 14 | Hardening | done (2026-12-02) | 2026-12-02 |
 | 15 | Packaging | not started | |
 
 Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M1 is Phases 2 and 3; M2 is Phases 4 and 5; M3 is Phases 6 and 7; M4 is Phases 8 and 9; M5 is Phases 10 and 11; M6 is Phase 12; M7 is Phase 13; M8 is Phase 14; M9 is Phase 15.
@@ -259,10 +268,10 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 13 (Performance and diagnostics) done; 14 (Hardening) not started |
+| Phase | 14 (Hardening) done; 15 (Packaging) not started |
 | Files in flight | none |
-| In-flight detail | Phase 13 complete and verified (273 tests pass, ruff and mypy strict clean). Ready for Phase 14: hardening per Phases.md. |
-| Claimed at | 2026-11-30 |
+| In-flight detail | Phase 14 and all leftover commands complete and verified (286 tests pass, mypy strict and ruff check clean). Ready for Phase 15: packaging per Phases.md. |
+| Claimed at | 2026-12-02 |
 
 ## 6. Decisions log
 
@@ -319,8 +328,8 @@ Append-only. One entry per lesson, written for the session that has not lived it
 | `Memory.md` | This file: cross-session state | living | 2026-11-14 |
 | `LICENSE` | GPL-3.0 | complete | 2026-11-12 |
 | `pyproject.toml` | Packaging and tool config: deps, console script, ruff, mypy, pytest | complete | 2026-11-14 |
-| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard, benchmark | Phases 1-13 done; modules grow phase by phase | 2026-11-30 |
-| `tests/**` | Test suite: unit and integration tests per phase (273 passing) | Phases 1-13 done; grows phase by phase | 2026-11-30 |
+| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard, benchmark, reporting, logging | Phases 1-14 done | 2026-12-02 |
+| `tests/**` | Test suite: unit and integration tests per phase (286 passing) | Phases 1-14 done | 2026-12-02 |
 | `docs/superpowers/specs/` | Design docs, one per phase where the choices were not obvious | living | 2026-11-29 |
 | `docs/superpowers/plans/` | Implementation plans, task-by-task with tests | living | 2026-11-29 |
 | `.venv/` | Local virtualenv, Python 3.14, editable install (gitignored) | active | 2026-11-14 |
