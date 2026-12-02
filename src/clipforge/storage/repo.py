@@ -13,6 +13,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from clipforge.core.constants import ClipState, JobState
+from clipforge.monitoring.logs import bound_stderr_tail
 from clipforge.storage.db import connect
 
 
@@ -256,7 +257,7 @@ def append_attempt(
                 size_bytes,
                 crf,
                 duration_seconds,
-                stderr_tail,
+                bound_stderr_tail(stderr_tail),
                 _now(),
             ),
         )
@@ -322,9 +323,16 @@ def reset_in_flight_clips(db_path: Path, job_id: int) -> int:
 
     Returns the number of clips reset.
     """
-    in_flight = ",".join(f"'{s.value}'" for s in ClipState if s.value in {
-        "ENCODING", "VERIFYING", "RETRYING",
-    })
+    in_flight = ",".join(
+        f"'{s.value}'"
+        for s in ClipState
+        if s.value
+        in {
+            "ENCODING",
+            "VERIFYING",
+            "RETRYING",
+        }
+    )
     with connect(db_path) as conn:
         cur = conn.execute(
             f"""
