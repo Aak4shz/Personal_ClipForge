@@ -1,0 +1,390 @@
+.TH CLIPFORGE 1 "2026-12-02" "clipforge 1.0.0" "User Commands"
+.SH NAME
+clipforge \- offline CLI that splits local videos into verified 10-second WebM clips under a 4 MiB cap
+.SH SYNOPSIS
+.B clipforge
+[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARGS\fR...]
+.SH DESCRIPTION
+.B clipforge
+probes local video files with FFprobe, divides the timeline into frame-accurate segments using integer microsecond boundaries, encodes each segment sequentially to WebM (VP9 video plus Opus audio) inside a hard 4 MiB per-clip size limit, verifies every clip before atomic publish, and records job, clip, attempt, and event history in SQLite and \fImanifest.json\fR so interrupted jobs can resume without re-encoding finished clips.
+.PP
+All processing is offline. External media work runs strictly via FFmpeg and FFprobe subprocesses using argument lists.
+.SH GLOBAL OPTIONS
+.TP
+.B \-\-version
+Show the ClipForge version and exit.
+.TP
+.B \-\-install\-completion
+Install shell completion for the current shell.
+.TP
+.B \-\-show\-completion
+Show shell completion for the current shell to copy or customize installation.
+.TP
+.B \-\-help
+Show help message and exit.
+.SH COMMANDS
+.SS info
+.B clipforge info
+[\fB\-\-help\fR]
+.PP
+Print the ClipForge version, Python interpreter version and path, and host platform.
+.SS doctor
+.B clipforge doctor
+[\fB\-\-help\fR]
+.PP
+Check the installed FFmpeg/FFprobe stack, required codecs (\fBlibvpx\-vp9\fR, \fBlibopus\fR), optional components (\fBlibvmaf\fR, \fBvaapi\fR hwaccel, \fBvp9_vaapi\fR encoder), supported demuxers, and build licensing. Exits 3 if a required dependency is missing.
+.SS probe
+.B clipforge probe
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Inspect input metadata and print a line-by-line compatibility verdict for WebM/VP9/Opus conversion.
+.TP
+.B \-\-json
+Print raw normalized \fIProbeData\fR as JSON.
+.TP
+.B \-\-deep\-scan
+Decode the entire input stream before reporting to catch mid-file corruption or truncation.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS split
+.B clipforge split
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Plan or execute a split of \fIINPUT_PATH\fR into size-capped WebM clips.
+.TP
+.BR \-n ", " \-\-dry\-run
+Plan and display boundaries, bitrate budget, and feasibility without encoding.
+.TP
+.BR \-d ", " \-\-duration " " \fIFLOAT\fR
+Target clip duration in seconds (1 to 600). Default: \fB10.0\fR.
+.TP
+.BR \-s ", " \-\-start " " \fISTR\fR
+Start timestamp or offset to begin splitting from (for example, \fB00:01:00\fR or \fB60s\fR).
+.TP
+.BR \-e ", " \-\-end " " \fISTR\fR
+End timestamp or offset to stop splitting at (for example, \fB00:05:00\fR or \fB300s\fR).
+.TP
+.B \-\-tail \fISTR\fR
+Tail policy for orphan segments: \fBmerge_into_previous\fR, \fBkeep\fR, or \fBdrop\fR. Default: \fBmerge_into_previous\fR.
+.TP
+.B \-\-min\-tail \fIFLOAT\fR
+Minimum tail threshold in seconds below which a final segment is treated as an orphan. Default: \fB1.0\fR.
+.TP
+.B \-\-audio\-channels \fISTR\fR
+Audio channel policy: \fBkeep\fR or \fBstereo\fR. Default: \fBkeep\fR.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory for generated clips, database link, manifest, and report. Default: \fI./<video_name>/\fR.
+.TP
+.BR \-p ", " \-\-profile " " \fISTR\fR
+Encoding profile: \fBfast\fR, \fBbalanced\fR, or \fBbest\fR. Default: \fBbalanced\fR.
+.TP
+.B \-\-max\-size \fISTR\fR
+Maximum clip size in bytes or unit string (for example, \fB4MiB\fR).
+.TP
+.B \-\-threads \fIINT\fR
+Number of CPU threads passed to FFmpeg.
+.TP
+.B \-\-hw\-accel \fISTR\fR
+Hardware acceleration mode: \fBoff\fR, \fBauto\fR, or \fBvaapi\fR. Default: \fBoff\fR.
+.TP
+.B \-\-on\-oversize \fISTR\fR
+Degradation ladder policy on oversize clips: \fBfail\fR, \fBfps\fR, \fBdownscale\fR, or \fBboth\fR. Default: \fBfail\fR.
+.TP
+.B \-\-quality\-metric \fISTR\fR
+Quality gate metric: \fBnone\fR, \fBssim\fR, \fBpsnr\fR, or \fBvmaf\fR. Default: \fBssim\fR.
+.TP
+.B \-\-quality\-sample \fIINT\fR
+Evaluate the quality gate every N clips. Default: \fB1\fR.
+.TP
+.B \-\-json
+Output the job plan or execution summary as JSON.
+.TP
+.B \-\-no\-dashboard
+Use plain log lines instead of the live terminal dashboard.
+.TP
+.B \-\-json\-progress
+Emit machine-readable progress updates as newline-delimited JSON objects.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS batch
+.B clipforge batch
+[\fIOPTIONS\fR] \fIINPUTS\fR...
+.PP
+Split multiple video files and/or folders sequentially in one run. Each video writes to its own subfolder under \fB\-\-output\fR.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Root output folder; each video writes to \fI<root>/<video_name>/\fR (default: \fI./<video_name>/\fR).
+.TP
+.BR \-r ", " \-\-recursive
+Descend into subfolders when scanning input directories.
+.TP
+.BR \-y ", " \-\-yes
+Proceed without the interactive confirmation prompt (required when stdin is not a TTY).
+.TP
+.BR \-d ", " \-\-duration " " \fIFLOAT\fR
+Target clip duration in seconds (1 to 600). Default: \fB10.0\fR.
+.TP
+.BR \-p ", " \-\-profile " " \fISTR\fR
+Encoding profile: \fBfast\fR, \fBbalanced\fR, or \fBbest\fR. Default: \fBbalanced\fR.
+.TP
+.B \-\-no\-dashboard
+Use plain log lines instead of the live terminal dashboard.
+.TP
+.B \-\-json\-progress
+Emit machine-readable progress updates as JSON lines.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS queue
+.B clipforge queue
+[\fIOPTIONS\fR] [\fIACTION\fR] [\fIJOB_ID\fR]
+.PP
+Inspect and manage persisted jobs ordered by priority. \fIACTION\fR is \fBlist\fR (default), \fBpause\fR, \fBresume\fR, or \fBpriority\fR.
+.TP
+.B \-\-priority \fIINT\fR
+Priority value for the \fBpriority\fR action.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS status
+.B clipforge status
+[\fIOPTIONS\fR] [\fIINPUT_PATH\fR]
+.PP
+Show job state and per-clip statuses for a job identified by \fIINPUT_PATH\fR/\fB\-\-output\fR or \fB\-\-job\-id\fR.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job (default: \fI./<video_name>/\fR).
+.TP
+.BR \-j ", " \-\-job\-id " " \fIINT\fR
+Explicit database job ID to inspect.
+.TP
+.B \-\-json
+Output job and clip status as JSON.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS resume
+.B clipforge resume
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Continue an interrupted or paused job after verifying the input SHA-256 fingerprint. Completed clips are left untouched.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job to resume (default: \fI./<video_name>/\fR).
+.TP
+.B \-\-deep\-verify
+Run a full decode pass on already-completed clips before resuming remaining work.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS retry
+.B clipforge retry
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Re-run failed or review clips while leaving completed clips untouched.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job to retry (default: \fI./<video_name>/\fR).
+.TP
+.B \-\-failed
+Re-run only clips in a \fBFAILED\fR state.
+.TP
+.B \-\-needs\-review
+Re-run clips in a \fBNEEDS_REVIEW\fR state.
+.TP
+.B \-\-profile \fISTR\fR
+Encoding profile to use for re-encode: \fBfast\fR, \fBbalanced\fR, or \fBbest\fR. Default: \fBbalanced\fR.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS reprocess
+.B clipforge reprocess
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Selectively re-encode specific 1-based clip indices. Safe-replaces finished files only after the replacement passes verification.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job to reprocess (default: \fI./<video_name>/\fR).
+.TP
+.B \-\-clip \fISTR\fR
+Single 1-based clip index to reprocess (for example, \fB\-\-clip 3\fR).
+.TP
+.B \-\-clips \fISTR\fR
+Range of 1-based clip indices to reprocess (for example, \fB\-\-clips 2\-5\fR).
+.TP
+.B \-\-force
+Allow reprocessing clips that are already \fBCOMPLETED\fR.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS verify
+.B clipforge verify
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Reconcile \fImanifest.json\fR, SQLite database rows, and on-disk clip files.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job to verify (default: \fI./<video_name>/\fR).
+.TP
+.B \-\-deep
+Run a full decode pass on every completed clip.
+.TP
+.B \-\-rebuild
+Rebuild a damaged database from \fImanifest.json\fR and on-disk files.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS cancel
+.B clipforge cancel
+[\fIOPTIONS\fR] \fIINPUT_PATH\fR
+.PP
+Transition a \fBPAUSED\fR or \fBINTERRUPTED\fR job to \fBCANCELLED\fR while leaving completed clips intact on disk.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory of the job to cancel (default: \fI./<video_name>/\fR).
+.TP
+.B \-\-help
+Show command help and exit.
+.SS report
+.B clipforge report
+[\fIOPTIONS\fR] [\fIINPUT_PATH\fR]
+.PP
+Print or export the canonical summary report for a job.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Output directory containing the job or \fIreport.json\fR.
+.TP
+.BR \-j ", " \-\-job\-id " " \fIINT\fR
+Explicit database job ID.
+.TP
+.BR \-e ", " \-\-export " " \fIPATH\fR
+Write the JSON report to this file path.
+.TP
+.B \-\-json
+Print the report as JSON.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS config
+.B clipforge config
+[\fIOPTIONS\fR]
+.PP
+Display and validate effective configuration (built-in defaults merged with YAML config).
+.TP
+.BR \-f ", " \-\-file " " \fIPATH\fR
+Validate and show a specific YAML config file instead of the default XDG path.
+.TP
+.B \-\-path
+Print the default config file path and exit.
+.TP
+.B \-\-json
+Print the effective configuration as JSON.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS benchmark
+.B clipforge benchmark
+[\fIOPTIONS\fR]
+.PP
+Encode sample clips across profiles and thread counts to measure encode speed, size, peak RAM, and temperature on the current host.
+.TP
+.BR \-i ", " \-\-input " " \fIPATH\fR
+Optional video file to benchmark; defaults to a synthetic 1080p30 clip.
+.TP
+.BR \-d ", " \-\-duration " " \fIFLOAT\fR
+Sample clip duration in seconds (1.0 to 30.0). Default: \fB5.0\fR.
+.TP
+.BR \-p ", " \-\-profiles " " \fISTR\fR
+Comma-separated profiles to test. Default: \fBfast,balanced,best\fR.
+.TP
+.BR \-t ", " \-\-threads " " \fISTR\fR
+Comma-separated FFmpeg thread counts to test. Default: \fB1,2,3,4\fR.
+.TP
+.B \-\-hw\-accel \fISTR\fR
+Hardware acceleration mode: \fBoff\fR, \fBauto\fR, or \fBvaapi\fR. Default: \fBoff\fR.
+.TP
+.B \-\-json
+Output benchmark measurements and recommendation as JSON.
+.TP
+.B \-\-help
+Show command help and exit.
+.SS clean
+.B clipforge clean
+[\fIOPTIONS\fR] [\fIOUTPUT_DIR\fR]
+.PP
+Remove orphan \fI.part\fR and FFmpeg pass-log temporary files inside an output directory without touching finished clips.
+.TP
+.BR \-i ", " \-\-input " " \fIPATH\fR
+Infer the output directory \fI./<video_name>/\fR from an input video filename.
+.TP
+.BR \-n ", " \-\-dry\-run
+List orphan temporary files without deleting them.
+.TP
+.B \-\-help
+Show command help and exit.
+.SH EXIT CODES
+.TP
+.B 0
+All clips completed cleanly (or informational command succeeded).
+.TP
+.B 1
+Job finished with one or more clips in \fBFAILED\fR or \fBNEEDS_REVIEW\fR.
+.TP
+.B 2
+Usage error, invalid arguments, or invalid state transition.
+.TP
+.B 3
+Missing required dependency (\fBffmpeg\fR, \fBffprobe\fR, \fBlibvpx\-vp9\fR, or \fBlibopus\fR).
+.TP
+.B 4
+Fatal job error (disk full, database error, permission failure).
+.TP
+.B 130
+Interrupted by user (SIGINT / Ctrl+C).
+.SH FILES
+.TP
+.I ~/.config/clipforge/config.yaml
+User configuration file (overridden by \fBXDG_CONFIG_HOME\fR).
+.TP
+.I ~/.local/share/clipforge/clipforge.db
+SQLite WAL job database (overridden by \fBXDG_DATA_HOME\fR).
+.TP
+.I ~/.local/state/clipforge/logs/
+Rotating per-job FFmpeg logs (overridden by \fBXDG_STATE_HOME\fR).
+.TP
+.I <output>/manifest.json
+Atomic per-job clip manifest with SHA-256 digests and sizes.
+.TP
+.I <output>/report.json
+Canonical end-of-run JSON report.
+.SH SHELL COMPLETION
+Typer provides completion for bash and zsh:
+.PP
+.nf
+clipforge \-\-install\-completion
+.fi
+.PP
+To print the completion script for a specific shell:
+.PP
+.nf
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge \-\-show\-completion bash
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge \-\-show\-completion zsh
+.fi
+.SH EXAMPLES
+.nf
+clipforge doctor
+clipforge probe video.mp4
+clipforge split video.mp4 \-\-duration 10 \-\-max\-size 4MiB \-\-dry\-run
+clipforge split video.mp4 \-\-output ./converted
+clipforge batch ./videos/ \-\-recursive \-\-yes
+clipforge resume video.mp4 \-\-output ./converted
+clipforge verify video.mp4 \-\-output ./converted \-\-deep
+.fi
+.SH SEE ALSO
+.BR ffmpeg (1),
+.BR ffprobe (1)
+.SH LICENSE
+GNU General Public License v3.0 only (GPL-3.0-only).
