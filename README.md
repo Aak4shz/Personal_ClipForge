@@ -7,17 +7,18 @@
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
-![Status](https://img.shields.io/badge/status-phase_14_of_15_done-green)
+![Status](https://img.shields.io/badge/status-v1.0.0_stable-brightgreen)
 
 </div>
 
-> **Status: Phase 14 of 15 done (Hardening).** Phases 1 through 14 are implemented and verified against the `SM-1` to `SM-7` acceptance contract, including all 16 CLI commands, SQLite persistence, resume/retry/reprocess recovery, batch/queue/dashboard, and hardware diagnostics. Phase 15 (Packaging: PKGBUILD, pipx, man page, shell completion) is next. See the [roadmap](#roadmap) and [Phases.md](Phases.md).
+> **Status: v1.0.0 stable (all 15 phases complete).** ClipForge v1.0.0 ships all 16 CLI commands, SQLite persistence, resume/retry/reprocess recovery, batch/queue/dashboard, hardware diagnostics, Arch Linux `PKGBUILD`, `pipx` packaging, man page (`docs/clipforge.1`), and bash/zsh shell completion. See [CHANGELOG.md](CHANGELOG.md) and [Phases.md](Phases.md).
 
 ---
 
 ## Contents
 
 - [What it does](#what-it-does)
+- [Installation](#installation)
 - [Why](#why)
 - [Priority order](#priority-order)
 - [A run in numbers](#a-run-in-numbers)
@@ -59,6 +60,51 @@ holiday_video/  (10 minutes in → 60 clips out)
 ```
 
 All clips stay at or under 4 MiB. Batch mode puts each video's clips in its own folder so nothing mixes.
+
+## Installation
+
+System requirement: `ffmpeg` (with `ffprobe`, `libvpx-vp9`, and `libopus`). Verify your host stack anytime with `clipforge doctor`.
+
+### pipx (any Linux with Python 3.11+)
+
+```bash
+pipx install .
+```
+
+Or directly from a local git clone:
+
+```bash
+pipx install git+https://github.com/Aak4shz/Personal_ClipForge.git
+```
+
+### Arch Linux (PKGBUILD)
+
+```bash
+makepkg -si
+```
+
+The `PKGBUILD` depends on system `ffmpeg` and Arch's packaged Python dependencies, and installs `/usr/bin/clipforge`, the `clipforge(1)` man page, the `GPL-3.0-only` license, and bash/zsh completion files.
+
+### Shell completion and man page
+
+Install completion for your active shell via Typer:
+
+```bash
+clipforge --install-completion
+```
+
+Print completion scripts explicitly for bash or zsh:
+
+```bash
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge --show-completion bash
+_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 clipforge --show-completion zsh
+```
+
+Read the man page from a checkout or after Arch package installation:
+
+```bash
+man docs/clipforge.1
+```
 
 ## Why
 
@@ -625,7 +671,9 @@ ClipForge/
 │   ├── integration/
 │   └── fixtures/       # generated test videos (built by script, not committed)
 ├── scripts/            # make_fixtures.sh
-├── docs/
+├── docs/               # design specs, plans, clipforge.1 man page
+├── PKGBUILD            # Arch Linux package definition
+├── CHANGELOG.md        # release history
 ├── pyproject.toml
 ├── README.md
 └── LICENSE
@@ -664,7 +712,7 @@ Each milestone ends with a tool that actually runs.
 | M8 | Hardening | Full test matrix, docs, error message polish | Acceptance criteria above pass |
 | M9 | Packaging | PKGBUILD, pipx, man page, completion | Clean install on Arch |
 
-First coding session targets M0 + M1, since both are pure logic and everything else stands on them.
+All milestones M0 through M9 are complete in v1.0.0.
 
 ## Honest limits
 
