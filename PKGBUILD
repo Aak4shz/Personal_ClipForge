@@ -43,8 +43,12 @@ check() {
 package() {
     cd "Personal_ClipForge-$pkgver"
     python -m installer --destdir="$pkgdir" dist/*.whl
-    install -Dm644 docs/clipforge.1 "$pkgdir/usr/share/man/man1/clipforge.1"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    local _command=psclip
+    # The stable v1.0.0 source archive still ships the original launcher.
+    [[ -x "$pkgdir/usr/bin/$_command" ]] || _command=clipforge
+    install -Dm644 "docs/$_command.1" "$pkgdir/usr/share/man/man1/$_command.1"
 
     local _site
     _site="$(python -c 'import site; print(site.getsitepackages()[0])')"
@@ -52,12 +56,12 @@ package() {
         "$pkgdir/usr/share/bash-completion/completions" \
         "$pkgdir/usr/share/zsh/site-functions"
     PYTHONPATH="$pkgdir$_site" _TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 \
-        "$pkgdir/usr/bin/clipforge" --show-completion bash \
-        > "$pkgdir/usr/share/bash-completion/completions/clipforge"
+        "$pkgdir/usr/bin/$_command" --show-completion bash \
+        > "$pkgdir/usr/share/bash-completion/completions/$_command"
     PYTHONPATH="$pkgdir$_site" _TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION=1 \
-        "$pkgdir/usr/bin/clipforge" --show-completion zsh \
-        > "$pkgdir/usr/share/zsh/site-functions/_clipforge"
+        "$pkgdir/usr/bin/$_command" --show-completion zsh \
+        > "$pkgdir/usr/share/zsh/site-functions/_$_command"
     chmod 644 \
-        "$pkgdir/usr/share/bash-completion/completions/clipforge" \
-        "$pkgdir/usr/share/zsh/site-functions/_clipforge"
+        "$pkgdir/usr/share/bash-completion/completions/$_command" \
+        "$pkgdir/usr/share/zsh/site-functions/_$_command"
 }
