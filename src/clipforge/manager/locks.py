@@ -31,7 +31,7 @@ class JobLock:
 
     def __enter__(self) -> JobLock:
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self._fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o644)
+        self._fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
