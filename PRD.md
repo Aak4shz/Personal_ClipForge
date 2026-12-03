@@ -7,8 +7,8 @@
 | **Owner** | Aakash |
 | **Design source** | Master Blueprint v2.0 (`ClipForge_Master_Blueprint_v2.md`) |
 | **Companion docs** | [README.md](README.md) |
-| **Last updated** | 2026-11-12 |
-| **Build status** | Phase 1 of 15 done (2026-11-14); phases tracked in [Phases.md](Phases.md) |
+| **Last updated** | 2026-12-02 |
+| **Build status** | All 15 phases done (v1.0.0, 2026-12-02); phases tracked in [Phases.md](Phases.md) |
 
 **How to read this document.** Every requirement carries an ID (`FR` for functional, `NFR` for non-functional) so it can be referenced in code review, tests, and changelogs. Priority values: **M** (must ship in v1.0), **S** (should ship in v1.0), **L** (later, tracked but not committed).
 
