@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Annotated, Any, cast
 
@@ -29,7 +30,7 @@ from clipforge.monitoring.sampler import read_max_temperature_celsius
 from clipforge.optimizer.budget import calculate_budget, default_audio_bitrate_bps
 from clipforge.probe.ffprobe import FFprobeError, run_ffprobe
 from clipforge.probe.metadata import ProbeData, normalize
-from clipforge.utils.paths import state_home
+from clipforge.utils.paths import ensure_private_dir, state_home
 
 
 def _parse_profiles(raw: str) -> list[ProfileName]:
@@ -401,8 +402,8 @@ def run(
     vaapi_device = detect_vaapi_device() if hw_accel in ("auto", "vaapi") else None
     use_vaapi = vaapi_device is not None
 
-    work_dir = state_home() / "clipforge" / "benchmark" / f"run-{os.getpid()}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    bench_root = ensure_private_dir(state_home() / "clipforge" / "benchmark")
+    work_dir = Path(tempfile.mkdtemp(prefix="run-", dir=bench_root))
     try:
         sample_path = input_path or (work_dir / "synthetic_sample.mp4")
         if input_path is None:
