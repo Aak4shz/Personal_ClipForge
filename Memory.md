@@ -63,20 +63,35 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | Phases 1 through 14 (including all leftover commands and Phase 14 Hardening) done |
-| Current phase | Phase 14 (Hardening), done |
-| Next action | Phase 15 (Packaging: pipx, PKGBUILD, man page, shell completion) |
+| Project state | All 15 phases complete (v1.0.0 ready) |
+| Current phase | Phase 15 (Packaging), done |
+| Next action | Commit and tag v1.0.0 when owner requests |
 | Blockers | None |
-| Last session | 2026-12-02: completed leftover CLI commands (`status`, `report`, `config`, `clean`), shared CLI options/reporting/logging/manifest/recovery/DB fixes, and Phase 14 (Hardening):
-- `cli/commands/{status,report,config,clean}.py`, `cli/options.py`, `monitoring/logs.py`, `reporting/{report,summary}.py`: implemented all remaining CLI commands, rotating logs (`0600`/`0700` permissions), bounded 2 KiB `stderr_tail`, atomic `report.json` + recovery terminal summaries
-- `cli/commands/{probe,resume,split,batch,benchmark}.py`, `manager/{locks,scheduler}.py`, `storage/{db,repo}.py`, `utils/{hashing,paths}.py`: fixed MKV/WebM integrity check, DB transaction guards, duplicate `split` guard, `JobLockedError(UsageError)` inheritance, `append_attempt` stderr cap, and `run_job` duration snapshot sync
-- `scripts/make_fixtures.sh` + `tests/{conftest.py,unit/test_leftovers.py,integration/test_cli_commands.py,integration/test_hardening_matrix.py}`: full fixture generator, XDG test isolation, `SM-1`..`SM-7` acceptance verification, error/log audit, and docs reconciliation (`README.md`, `ARCHITECTURE.md`, `Phases.md`, `Memory.md`)
-evidence: pytest 286 passed; mypy --strict 0 issues in 72 files; ruff check clean; real CLI smoke run (`make_fixtures.sh` + `probe --deep-scan`, `split`, `status`, `report`, `verify --deep`, `clean`) passed |
-| Coding session plan | Phase 14: hardening - complete |
+| Last session | 2026-12-02: completed Phase 15 (Packaging):
+- `src/clipforge/__init__.py` and `pyproject.toml`: bumped version to `1.0.0` with PEP 621 dynamic metadata (`clipforge.__version__`), classifiers, and URLs; `clipforge --version` reports `clipforge 1.0.0`
+- `PKGBUILD`: Arch Linux package definition with system `ffmpeg`, `GPL-3.0-only`, `docs/clipforge.1`, `LICENSE`, and bash/zsh shell completions; `makepkg --printsrcinfo` clean
+- `docs/clipforge.1` and `src/clipforge/cli/main.py`: complete man page synced with all 16 commands and flags (`groff -man -Tutf8 -ww` clean) and explicit `add_completion=True`
+- `CHANGELOG.md`, `README.md`, `Phases.md`, `PRD.md`, `ARCHITECTURE.md`: assembled v1.0.0 changelog, added installation/completion docs, flipped status badge to `v1.0.0_stable`, reconciled phase status
+- `tests/unit/test_packaging.py`: 4 tests verifying version single source, bash/zsh completion callbacks (`FR-CLI-04`), man page parity with Typer CLI, and `PKGBUILD` metadata
+evidence: pytest 290 passed; mypy --strict 0 issues in 73 files (`src/clipforge` + `test_packaging.py`); ruff check clean; outside-repo clean wheel install passed `doctor`, `probe`, 60-clip 10-minute `split` (all 60/60 clips <= 4 MiB), `verify`, and `status` |
+| Coding session plan | Phase 15: packaging - complete |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-12-02 · Phase 15, Packaging
+
+what: completed Phase 15 per the Phase 15 build table:
+- `src/clipforge/__init__.py` and `pyproject.toml`: unified version at `1.0.0` using `[tool.setuptools.dynamic]` (`attr = "clipforge.__version__"`), added classifiers and URLs, and kept runtime dependencies free of dev tools
+- `PKGBUILD`: added Arch Linux package recipe depending on system `ffmpeg` and Arch Python packages, installing `docs/clipforge.1`, `LICENSE` (`GPL-3.0-only`), and bash/zsh completions generated via Typer
+- `docs/clipforge.1` and `src/clipforge/cli/main.py`: wrote full man page covering all 16 commands, flags, exit codes, and XDG paths; made `add_completion=True` explicit
+- `CHANGELOG.md`, `README.md`, `Phases.md`, `PRD.md`, `ARCHITECTURE.md`: wrote `v1.0.0` changelog, documented `pipx`/`PKGBUILD`/completion/man page install, updated README status badge to `v1.0.0_stable`, and reconciled phase tracker lines
+- `tests/unit/test_packaging.py`: added 4 tests covering `FR-CLI-04` completion/versioning, full CLI-to-man-page flag parity + `groff` validation, and `PKGBUILD` + `makepkg --printsrcinfo`
+
+evidence: pytest 290 passed; mypy --strict 0 issues across `src/clipforge` + `tests/unit/test_packaging.py`; ruff check clean; clean wheel install into an isolated venv outside the repo verified zero dev-dep leaks, `clipforge doctor`, `clipforge probe`, and a full 10-minute 1080p30 `clipforge split` (60/60 clips <= 4 MiB, verified OK across manifest, SQLite, and disk).
+
+next: commit and tag `v1.0.0` when ready.
 
 ### 2026-12-02 · Leftovers and Phase 14, Hardening
 
@@ -257,7 +272,7 @@ The done-when criteria for each phase live in Phases.md; this table is the state
 | 12 | Batch, queue, dashboard | done (2026-11-29) | 2026-11-29 |
 | 13 | Performance and diagnostics | done (2026-11-30) | 2026-11-30 |
 | 14 | Hardening | done (2026-12-02) | 2026-12-02 |
-| 15 | Packaging | not started | |
+| 15 | Packaging | done (2026-12-02) | 2026-12-02 |
 
 Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M1 is Phases 2 and 3; M2 is Phases 4 and 5; M3 is Phases 6 and 7; M4 is Phases 8 and 9; M5 is Phases 10 and 11; M6 is Phase 12; M7 is Phase 13; M8 is Phase 14; M9 is Phase 15.
 
@@ -268,9 +283,9 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | 14 (Hardening) done; 15 (Packaging) not started |
+| Phase | All 15 phases done (v1.0.0 ready) |
 | Files in flight | none |
-| In-flight detail | Phase 14 and all leftover commands complete and verified (286 tests pass, mypy strict and ruff check clean). Ready for Phase 15: packaging per Phases.md. |
+| In-flight detail | Phase 15 complete and verified (290 tests pass, mypy strict and ruff check clean, clean outside-repo 60-clip split verified). Ready for git commit and v1.0.0 tag. |
 | Claimed at | 2026-12-02 |
 
 ## 6. Decisions log
@@ -328,8 +343,11 @@ Append-only. One entry per lesson, written for the session that has not lived it
 | `Memory.md` | This file: cross-session state | living | 2026-11-14 |
 | `LICENSE` | GPL-3.0 | complete | 2026-11-12 |
 | `pyproject.toml` | Packaging and tool config: deps, console script, ruff, mypy, pytest | complete | 2026-11-14 |
-| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard, benchmark, reporting, logging | Phases 1-14 done | 2026-12-02 |
-| `tests/**` | Test suite: unit and integration tests per phase (286 passing) | Phases 1-14 done | 2026-12-02 |
+| `src/clipforge/**` | All source code: probe, planner, encoding, optimizer, scheduler, storage, recovery commands, batch/queue/dashboard, benchmark, reporting, logging | Phases 1-15 done | 2026-12-02 |
+| `tests/**` | Test suite: unit and integration tests per phase (290 passing) | Phases 1-15 done | 2026-12-02 |
+| `PKGBUILD` | Arch Linux package recipe (system FFmpeg, man page, license, completions) | complete | 2026-12-02 |
+| `docs/clipforge.1` | Man page covering all 16 commands, flags, exit codes, and files | complete | 2026-12-02 |
+| `CHANGELOG.md` | Release changelog assembled from phases 1-15 | complete | 2026-12-02 |
 | `docs/superpowers/specs/` | Design docs, one per phase where the choices were not obvious | living | 2026-11-29 |
 | `docs/superpowers/plans/` | Implementation plans, task-by-task with tests | living | 2026-11-29 |
 | `.venv/` | Local virtualenv, Python 3.14, editable install (gitignored) | active | 2026-11-14 |
