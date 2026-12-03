@@ -8,7 +8,7 @@
 | **Sources** | Master Blueprint v2.0, [PRD.md](PRD.md) |
 | **Companion docs** | [README.md](README.md) |
 | **Last updated** | 2026-12-02 |
-| **Build status** | Phase 14 of 15 done (2026-12-02); Phase 15 packaging remaining |
+| **Build status** | All 15 phases done (v1.0.0, 2026-12-02) |
 
 This document explains how ClipForge is put together: the runtime model, every module and its files, how data moves through a job, how the storage layer is designed, where every file lands on disk, and which technologies carry which responsibility. The PRD says *what* the product must do; this document says *how* it is shaped to do it.
 
@@ -523,7 +523,9 @@ Personal_ClipForge/
 │   └── integration/
 ├── scripts/
 │   └── make_fixtures.sh              # lavfi-generated test videos
-├── docs/                             # design specs, plans, man page source
+├── docs/                             # design specs, plans, clipforge.1 man page
+├── PKGBUILD                          # Arch Linux package definition
+├── CHANGELOG.md                      # release history
 ├── pyproject.toml                    # PEP 621 packaging, deps, tool config
 ├── README.md
 ├── PRD.md
