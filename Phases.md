@@ -6,7 +6,7 @@
 | **Status** | Active build plan |
 | **Owner** | Aakash |
 | **Sources** | Master Blueprint v2.0 (roadmap M0-M9), [PRD.md](PRD.md), [ARCHITECTURE.md](ARCHITECTURE.md), [Rules.md](Rules.md) |
-| **Last updated** | 2026-11-26 |
+| **Last updated** | 2026-12-02 |
 
 This document turns the blueprint's ten milestones into fifteen phases, each small enough to finish in one focused stretch of work and each leaving the tool able to do something it could not do before. The PRD's milestone table stays the contract; this file is the working schedule that fills it.
 
@@ -574,7 +574,7 @@ Keep a running log at the bottom of this file: phase number, date, what passed, 
 
 ---
 
-**Current status:** Phase 13 done 2026-11-30. Next action: Phase 14, Hardening.
+**Current status:** Phase 15 done 2026-12-02 (v1.0.0 ready). All 15 phases complete.
 
 | Phase | Date | Result | Notes |
 |---|---|---|---|
@@ -591,5 +591,5 @@ Keep a running log at the bottom of this file: phase number, date, what passed, 
 | 11 | 2026-11-28 | done | Recovery commands: retry (`cli/commands/retry.py`) with `--failed` and `--needs-review --profile <p>`, completed clips stay untouched (RULE-66), fingerprint guard (RULE-26); reprocess (`cli/commands/reprocess.py`) with `--clip N` and `--clips A-B`, `--force` for completed clips, safe replace through verified `.part`, appends `attempts` rows with kind `reprocess` (RULE-24); verify (`cli/commands/verify.py`) comparing manifest/database/disk, `--deep` full decode verification, `--rebuild` rebuilding DB from manifest; cancel (`cli/commands/cancel.py`) marking PAUSED/INTERRUPTED jobs CANCELLED with clips intact on disk; probe `--deep-scan` frame-level scan; 15 integration tests in `tests/integration/test_recovery.py`; 232 total passing; mypy strict, ruff clean |
 | 12 | 2026-11-29 | done | Batch, queue, dashboard: `batch` command with multi-file/folder input, `--recursive`, `--yes` when stdin is not a TTY, per-video `<root>/<stem>/` outputs with `_2` collision suffixes, per-input probe/plan/run so one bad file never cross-contaminates; `queue list/pause/resume/priority` on schema v2 (`jobs.priority`, additive migration, ordered `priority DESC, created_at ASC, id ASC`); cooperative pause between clips (active clip finishes, rest stay PENDING); Rich `Live` dashboard with progress, ETA from measured speed, current clip, counters, size against budget, CPU/RAM/disk vitals, plain-line non-TTY fallback, `--json-progress`, `--no-dashboard`; counter invariant `completed + active + pending + failed + review = total` enforced in scheduler and dashboard (FR-DASH-02, RULE-74); 31 new tests (test_counter_invariant.py, test_dashboard.py, test_inputs.py, test_batch.py, test_pause.py, test_queue.py); 262 total passing; mypy strict, ruff clean |
 | 13 | 2026-11-30 | done | Performance and diagnostics: `monitoring/sampler.py` adds RAM guard (`apply_ram_guard` reduces threads and caps `lag-in-frames` under pressure), thermal-aware pause (`read_max_temperature_celsius`, `wait_for_thermal_cooldown` on `/sys/class/thermal`), and `DiskFullError(FatalJobError)`; `manager/scheduler.py` wires thermal wait, RAM guard, runtime disk pause (`JobState.PAUSED` + `DiskFullError` exit 4), and `--hw-accel off|auto|vaapi` with automatic fallback to `libvpx-vp9` (default `off`); `cli/commands/doctor.py` surfaces `vp9_vaapi encoder`; `encoding/builder.py` and `encoding/runner.py` add `vp9_vaapi` support and `peak_ram_mb` tracking; `cli/commands/benchmark.py` and `core/config.py` (`recommend_performance_settings`) measure profiles and thread counts with Rich/`--json` output without mutating built-in defaults (RULE-53, RULE-75); 11 new tests across `test_phase13_guards.py` and `test_benchmark.py`; 273 total passing; mypy strict, ruff clean |
-| 14 | - | not started | |
-| 15 | - | not started | |
+| 14 | 2026-12-02 | done | Hardening and leftover CLI commands (`status`, `report`, `config`, `clean`); rotating logs (`0600`/`0700`) and 2 KiB bounded `stderr_tail`; `scripts/make_fixtures.sh` synthetic media matrix; `SM-1` to `SM-7` acceptance verification; docs reconciled; 286 tests pass; mypy strict and ruff clean |
+| 15 | 2026-12-02 | done | Packaging: synced version to `1.0.0` via dynamic metadata (`clipforge.__version__`); Arch `PKGBUILD` (`makepkg --printsrcinfo` clean, system `ffmpeg`, GPL-3.0-only, man page, bash/zsh completions); `docs/clipforge.1` verified with `groff` and synced with all 16 commands/flags; `CHANGELOG.md` and `README.md` updated to v1.0.0; verified clean isolated wheel install + outside-repo `doctor`, `probe`, and 10-minute `split`; packaging tests added; mypy strict and ruff clean |
