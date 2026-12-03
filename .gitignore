@@ -18,3 +18,15 @@ tests/fixtures/
 .DS_Store
 .idea/
 .vscode/
+
+# Secrets, keys, and local databases
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
