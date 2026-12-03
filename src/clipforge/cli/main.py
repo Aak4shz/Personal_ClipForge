@@ -47,6 +47,7 @@ from clipforge.core.errors import (
 app = typer.Typer(
     help="Split local videos into verified 10-second WebM clips, each under a hard size cap.",
     no_args_is_help=True,
+    add_completion=True,
 )
 
 
