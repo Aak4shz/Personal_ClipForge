@@ -172,7 +172,7 @@ def run(
         if existing is not None:
             rejected.append(
                 f"{input_path}: a job already exists in {out_dir} (state {existing[1]}); "
-                "use `clipforge resume` or pick another --output"
+                "use `psclip resume` or pick another --output"
             )
             if not json_progress:
                 console.print("[yellow]skip[/yellow] existing job for this input/output")
