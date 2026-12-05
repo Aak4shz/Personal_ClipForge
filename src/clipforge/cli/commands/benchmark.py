@@ -118,13 +118,13 @@ def _generate_sample_clip(sample_path: Path, duration_seconds: float) -> None:
         raise DependencyError(
             what="ffmpeg is not runnable",
             meaning=str(exc),
-            fix="install FFmpeg and run `clipforge doctor`",
+            fix="install FFmpeg and run `psclip doctor`",
         ) from exc
     if proc.returncode != 0 or not sample_path.is_file():
         raise DependencyError(
             what="failed to generate synthetic benchmark clip",
             meaning=proc.stderr.strip().splitlines()[-1] if proc.stderr else "ffmpeg failed",
-            fix="run `clipforge doctor` or pass an existing clip with --input",
+            fix="run `psclip doctor` or pass an existing clip with --input",
         )
 
 
@@ -141,7 +141,7 @@ def _probe_sample(input_path: Path) -> ProbeData:
         raise DependencyError(
             what=str(exc),
             meaning="ffprobe failed to inspect the benchmark sample",
-            fix="run `clipforge doctor` to verify FFmpeg/FFprobe installation",
+            fix="run `psclip doctor` to verify FFmpeg/FFprobe installation",
         ) from exc
     probe = normalize(raw, input_path)
     if not probe.has_video:
@@ -294,7 +294,7 @@ def _render_report(
     backend = "vp9_vaapi" if use_vaapi else "libvpx-vp9"
 
     console.print(
-        f"[bold cyan]clipforge benchmark[/bold cyan] "
+        f"[bold cyan]psclip benchmark[/bold cyan] "
         f"({w}x{h} @ {fps:.2f} fps, {sample_s:.1f}s clip, {cpus} CPUs, "
         f"backend={backend}, hw_accel={hw_mode})"
     )
