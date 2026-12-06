@@ -28,7 +28,7 @@ from clipforge.planner.plan import plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
 from clipforge.storage.db import _connect
-from clipforge.storage.repo import job_exists
+from clipforge.storage.repo import job_exists, jobs_at_output
 from clipforge.storage.schema import init_schema
 from clipforge.utils.paths import validate_output_dir
 
@@ -50,11 +50,14 @@ def _validate_options(duration: float, profile: str) -> None:
         )
 
 
-def _unique_out_dir(root: Path, stem: str, used: set[Path]) -> Path:
-    """Return root/stem, suffixing _2, _3... when two inputs share a stem."""
+def _unique_out_dir(db_path: Path, root: Path, source: Path, used: set[Path]) -> Path:
+    stem = source.stem
     candidate = root / stem
     suffix = 2
-    while candidate in used:
+    while candidate in used or (
+        not job_exists(db_path, source, candidate)
+        and (candidate.exists() or candidate.is_symlink() or jobs_at_output(db_path, candidate))
+    ):
         candidate = root / f"{stem}_{suffix}"
         suffix += 1
     used.add(candidate)
@@ -96,13 +99,13 @@ def run(
         typer.Option("--yes", "-y", help="Proceed without the interactive confirmation."),
     ] = False,
     duration: Annotated[
-        float,
+        float | None,
         typer.Option("--duration", "-d", help="Target clip duration in seconds (1 to 600)."),
-    ] = 10.0,
+    ] = None,
     profile: Annotated[
-        str,
+        str | None,
         typer.Option("--profile", "-p", help="Encoding profile: fast, balanced, or best."),
-    ] = "balanced",
+    ] = None,
     no_dashboard: Annotated[
         bool,
         typer.Option("--no-dashboard", help="Use plain log lines instead of the live dashboard."),
@@ -114,7 +117,14 @@ def run(
 ) -> None:
     """Split many videos, each into its own output folder."""
     console = Console()
-    _validate_options(duration, profile)
+    overrides: dict[str, object] = {}
+    if duration is not None:
+        overrides["processing.clip_duration_seconds"] = duration
+    if profile is not None:
+        overrides["output.profile"] = profile
+    cfg = load_cli_config(overrides=overrides)
+    duration = cfg.processing.clip_duration_seconds
+    _validate_options(duration, cfg.output.profile)
 
     accepted, rejected = expand_inputs(inputs, recursive=recursive)
     readable: list[Path] = []
@@ -148,7 +158,6 @@ def run(
             console.print(f"  {path}")
         typer.confirm("Proceed?", abort=True)
 
-    cfg = load_cli_config()
     db_path = cfg.paths.database
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
@@ -162,7 +171,7 @@ def run(
     failures = 0
 
     for index, input_path in enumerate(readable, start=1):
-        out_dir = _unique_out_dir(root, input_path.stem, used_dirs)
+        out_dir = _unique_out_dir(db_path, root, input_path, used_dirs)
         if not json_progress:
             console.print(
                 f"\n[bold cyan]({index}/{len(readable)})[/bold cyan] {input_path.name} "
@@ -197,15 +206,14 @@ def run(
                 )
 
             validate_output_dir(input_path, out_dir)
-            plan = plan_job(probe=probe_data, clip_duration_seconds=duration)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            video_config = load_cli_config(
-                overrides={
-                    "processing.clip_duration_seconds": duration,
-                    "output.profile": profile,
-                }
+            plan = plan_job(
+                probe=probe_data,
+                clip_duration_seconds=duration,
+                tail_policy=cfg.processing.tail_policy,
+                min_tail_seconds=cfg.processing.min_tail_seconds,
+                audio_channels_policy=cfg.output.audio_channels,
+                target_bytes=cfg.output.target_size_bytes,
             )
-            video_config.paths.database = db_path
 
             dashboard = Dashboard(
                 console,
@@ -214,7 +222,7 @@ def run(
                 json_progress=json_progress,
                 no_dashboard=no_dashboard,
                 clip_duration_seconds=duration,
-                max_size_bytes=video_config.output.max_size,
+                max_size_bytes=cfg.output.max_size,
                 output_dir=out_dir,
             )
             dashboard.start()
@@ -233,7 +241,7 @@ def run(
             job_result = run_job(
                 plan=plan,
                 probe=probe_data,
-                config=video_config,
+                config=cfg,
                 output_dir=out_dir,
                 db_path=db_path,
                 on_clip_start=dashboard.on_clip_start,
