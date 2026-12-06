@@ -8,7 +8,7 @@ from pathlib import Path
 from clipforge.core.config import TailPolicy
 from clipforge.core.constants import TARGET_CLIP_SIZE_BYTES
 from clipforge.core.errors import UsageError
-from clipforge.optimizer.budget import ClipBudget, calculate_budget, default_audio_bitrate_bps
+from clipforge.optimizer.budget import ClipBudget, budget_audio_bitrate_bps, calculate_budget
 from clipforge.planner.boundaries import ClipBoundary, calculate_boundaries
 from clipforge.planner.feasibility import FeasibilityEstimate, estimate_feasibility
 from clipforge.planner.tail import TailDecision, decide_tail
@@ -136,7 +136,7 @@ def plan_job(
     channels = probe.primary_audio.channels if probe.primary_audio else 0
     if audio_channels_policy == "stereo" and channels and channels > 2:
         channels = 2
-    audio_bps = default_audio_bitrate_bps(channels)
+    audio_bps = budget_audio_bitrate_bps(channels or 0, clip_duration_us, target_bytes)
 
     # Budget (based on standard clip duration)
     budget = calculate_budget(
