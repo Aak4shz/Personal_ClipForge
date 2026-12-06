@@ -16,6 +16,7 @@ from rich.table import Table
 from clipforge.core.errors import DependencyError, UsageError
 from clipforge.probe import build_report, normalize, run_ffprobe
 from clipforge.probe.compatibility import ContainerVerdict, StreamVerdict
+from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
 from clipforge.probe.metadata import FormatInfo
 
 
@@ -265,11 +266,18 @@ def _deep_scan(input_path: Path) -> None:
         "-show_error",
         "-of",
         "json",
+        *LOCAL_MEDIA_OPTIONS,
         "--",
-        str(input_path),
+        str(input_path.absolute()),
     ]
     try:
-        completed = subprocess.run(argv, capture_output=True, text=True, check=False, shell=False)
+        completed = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=3600)
+    except subprocess.TimeoutExpired as exc:
+        raise UsageError(
+            what=f"deep scan timed out for {input_path}",
+            meaning="ffprobe exceeded the one-hour scan limit",
+            fix="scan a shorter input",
+        ) from exc
     except FileNotFoundError as exc:
         raise DependencyError(
             what="ffprobe not found on PATH",
@@ -277,9 +285,13 @@ def _deep_scan(input_path: Path) -> None:
             fix="install FFmpeg (Arch: sudo pacman -S ffmpeg) and ensure ffprobe is on PATH",
         ) from exc
 
-    if completed.returncode != 0:
+    if completed.returncode != 0 or completed.stderr.strip():
         tail = completed.stderr.strip().splitlines()[-3:] if completed.stderr else []
-        meaning = "ffprobe deep scan exited with code " + str(completed.returncode)
+        meaning = (
+            f"ffprobe deep scan exited with code {completed.returncode}"
+            if completed.returncode
+            else "ffprobe reported decode errors"
+        )
         if tail:
             meaning += "; stderr: " + " | ".join(tail)
         raise UsageError(
