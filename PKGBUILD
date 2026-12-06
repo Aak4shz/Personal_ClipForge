@@ -25,17 +25,17 @@ makedepends=(
 optdepends=(
     'vmaf: optional VMAF perceptual quality metric support'
 )
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Replace SKIP with the release tarball SHA-256 once v1.0.0 is tagged.
-sha256sums=('SKIP')
+_commit=400c09dae3732d60d744a1f86d3e3de22d237587
+source=("$pkgname-$pkgver-$_commit.tar.gz::https://codeload.github.com/Aak4shz/Personal_ClipForge/tar.gz/$_commit")
+sha256sums=('ea57ada1003007ea1228743f62f34fdbb120965e33953cc136df79752ba9c53e')
 
 build() {
-    cd "$pkgname-$pkgver"
+    cd "Personal_ClipForge-$_commit"
     python -m build --wheel --no-isolation
 }
 
 package() {
-    cd "$pkgname-$pkgver"
+    cd "Personal_ClipForge-$_commit"
     python -m installer --destdir="$pkgdir" dist/*.whl
     install -Dm644 docs/clipforge.1 "$pkgdir/usr/share/man/man1/clipforge.1"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
