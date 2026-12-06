@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
+import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
 from clipforge.core.constants import ClipState, JobState
+from clipforge.utils.atomic import atomic_write_json
 
 
 def _recovery_command(
@@ -19,17 +20,16 @@ def _recovery_command(
     review_clips: int,
 ) -> str | None:
     """Return the exact CLI command to recover any incomplete/failed/review clips."""
-    in_arg = f'"{input_path}"'
-    out_arg = f'"{output_dir}"'
+    args = ["--output", str(output_dir.resolve())]
     if state in (JobState.INTERRUPTED, JobState.PAUSED):
-        return f"clipforge resume {in_arg} --output {out_arg}"
-    if failed_clips > 0:
-        return f"clipforge retry {in_arg} --output {out_arg} --failed"
-    if review_clips > 0:
-        return f"clipforge retry {in_arg} --output {out_arg} --needs-review --profile best"
-    if state == JobState.FAILED:
-        return f"clipforge retry {in_arg} --output {out_arg} --failed"
-    return None
+        return shlex.join(["clipforge", "resume", *args, "--", str(input_path.resolve())])
+    if failed_clips > 0 or state == JobState.FAILED:
+        args += ["--failed"]
+    elif review_clips > 0:
+        args += ["--needs-review", "--profile", "best"]
+    else:
+        return None
+    return shlex.join(["clipforge", "retry", *args, "--", str(input_path.resolve())])
 
 
 def build_job_report(
@@ -108,31 +108,17 @@ def write_report(output_dir: Path, report: dict[str, Any]) -> Path:
     """Atomically write report.json into output_dir."""
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "report.json"
-    tmp_path = output_dir / ".report.json.tmp"
-
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-
-    os.replace(tmp_path, report_path)
-    try:
-        dir_fd = os.open(str(output_dir), os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass
+    atomic_write_json(report_path, report)
     return report_path
 
 
 def read_report(output_dir: Path) -> dict[str, Any] | None:
     """Read report.json from output_dir if present and valid."""
     report_path = output_dir / "report.json"
-    if not report_path.is_file():
+    if report_path.is_symlink() or not report_path.is_file():
         return None
     try:
-        return cast(dict[str, Any], json.loads(report_path.read_text(encoding="utf-8")))
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+        return cast(dict[str, Any], payload) if isinstance(payload, dict) else None
     except (OSError, ValueError):
         return None
