@@ -7,6 +7,12 @@ A damaged database can be rebuilt from the manifest and files.
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import time
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -16,21 +22,19 @@ from rich.table import Table
 
 from clipforge.cli.exit_codes import ExitCode
 from clipforge.cli.options import load_cli_config
-from clipforge.core.constants import ClipState, JobState
+from clipforge.core.constants import MAX_CLIP_SIZE_BYTES, ClipState, JobState
 from clipforge.core.errors import UsageError
-from clipforge.encoding.verify import verify_clip
-from clipforge.storage.db import _connect
-from clipforge.storage.manifest import read_manifest
-from clipforge.storage.repo import (
-    insert_clip,
-    job_exists,
-    load_job,
-    load_job_clips,
-    set_job_counts,
-    set_job_state,
-    update_clip_state,
-)
+from clipforge.encoding.verify import deep_verify_clip
+from clipforge.manager.locks import JobLock
+from clipforge.storage.db import _connect, transaction
+from clipforge.storage.manifest import manifest_clips, read_manifest
+from clipforge.storage.repo import job_exists, jobs_at_output, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
+from clipforge.utils.atomic import atomic_publish, atomic_write_json
+from clipforge.utils.hashing import fingerprint, sha256_file
+
+_PUBLISHED = {ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value}
+_FAILED = {ClipState.FAILED.value, ClipState.FAILED_LIMIT.value, ClipState.FAILED_SIZE.value}
 
 
 def _validate_input(input_path: Path) -> None:
@@ -89,60 +93,105 @@ def run(
     console = Console()
     _validate_input(input_path)
 
-    out_dir = output or Path(f"./{input_path.stem}")
+    out_dir = (output or Path(f"./{input_path.stem}")).resolve()
+    db_path = load_cli_config().paths.database
+    if not out_dir.is_dir():
+        raise UsageError(what=f"output directory does not exist: {out_dir}")
 
-    cfg = load_cli_config()
-    db_path = cfg.paths.database
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = _connect(db_path)
-    try:
-        init_schema(conn)
-    finally:
-        conn.close()
+    with JobLock(out_dir):
+        manifest = read_manifest(out_dir)
+        if rebuild:
+            if manifest is None:
+                raise UsageError(
+                    what="cannot rebuild: no readable manifest on disk",
+                    fix="restore manifest.json before rebuilding",
+                )
+            try:
+                _rebuild_from_manifest(
+                    console, db_path, input_path.resolve(), manifest, out_dir, deep=deep
+                )
+            except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+                raise UsageError(what="database rebuild failed", meaning=str(exc)) from exc
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
 
-    found = job_exists(db_path, input_path, out_dir)
-    if found is None:
-        raise UsageError(
-            what=f"no job to verify for {input_path} -> {out_dir}",
-            meaning="no clipforge job row exists for this input and output folder",
-            fix="run `clipforge split <input> --output <out_dir>` first to create a job",
-        )
-    job_id, _state = found
-
-    job = load_job(db_path, job_id)
-    if job is None:
-        raise UsageError(
-            what=f"job {job_id} row missing from database",
-            meaning="the job row referenced by the duplicate check could not be loaded",
-            fix=f"check the database file at {db_path} is intact",
-        )
-
-    manifest = read_manifest(out_dir)
-
-    if rebuild:
-        if manifest is None:
+        if not db_path.is_file():
+            raise UsageError(what="database not found", fix="use verify --rebuild")
+        try:
+            conn = _connect(db_path)
+            try:
+                init_schema(conn)
+            finally:
+                conn.close()
+            found = job_exists(db_path, input_path, out_dir)
+            job = load_job(db_path, found[0]) if found else None
+        except sqlite3.DatabaseError as exc:
             raise UsageError(
-                what="cannot rebuild: no manifest on disk",
-                meaning="there is no manifest.json in the output folder to rebuild from",
-                fix="run verify without --rebuild, or restore the manifest first",
+                what="cannot read the job database", meaning=str(exc), fix="use verify --rebuild"
+            ) from exc
+        if found is None or job is None:
+            raise UsageError(
+                what=f"no job to verify for {input_path} -> {out_dir}",
+                fix="use verify --rebuild if the output folder has a manifest",
             )
-        _rebuild_from_manifest(console, db_path, job_id, job, manifest, out_dir)
+
+        if _compare(console, db_path, found[0], job, manifest, out_dir, deep):
+            console.print("[bold red]Verify found mismatches.[/bold red]")
+            raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
+
+        console.print(
+            f"[bold green]Verify OK:[/bold green] job {found[0]} agrees across "
+            f"manifest, database, and disk ({job['completed_clips']}/{job['total_clips']} clips)."
+        )
         raise typer.Exit(code=ExitCode.SUCCESS.value)
 
-    mismatches = _compare(console, db_path, job_id, job, manifest, out_dir, deep)
 
-    if mismatches:
-        console.print(
-            f"\n[bold red]Verify found {len(mismatches)} mismatch(es).[/bold red] "
-            "Run `clipforge verify --rebuild <input>` to rebuild the database from disk."
-        )
-        raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
-
-    console.print(
-        f"\n[bold green]Verify OK:[/bold green] job {job_id} agrees across "
-        f"manifest, database, and disk ({job['completed_clips']}/{job['total_clips']} clips)."
-    )
-    raise typer.Exit(code=ExitCode.SUCCESS.value)
+def clip_issues(
+    out_dir: Path,
+    clip: dict[str, object],
+    manifest_clip: dict[str, object],
+    *,
+    deep: bool = False,
+    total: int = 0,
+) -> list[str]:
+    """Check a published file against both size records and its manifest hash."""
+    index = cast(int, clip["index"])
+    stored_path = manifest_clip.get("path") or clip.get("output_path")
+    name = Path(stored_path).name if isinstance(stored_path, str) else ""
+    if name:
+        digits = name.removeprefix("clip_").removesuffix(".webm")
+        if (
+            not digits.isascii()
+            or not digits.isdecimal()
+            or len(digits) > 20
+            or int(digits) != index
+            or name != f"clip_{digits}.webm"
+        ):
+            return ["recorded clip name does not match its index"]
+        db_path = clip.get("output_path")
+        if isinstance(db_path, str) and Path(db_path).name != name:
+            return ["manifest and database clip names differ"]
+    else:
+        name = f"clip_{index:0{max(4, len(str(total)))}d}.webm"
+    path = out_dir / name
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ["published file is missing or is a symbolic link"]
+        size = path.stat().st_size
+        if not 0 < size <= MAX_CLIP_SIZE_BYTES:
+            return ["published file size is outside the allowed range"]
+        for expected in (clip.get("size_bytes"), manifest_clip.get("size_bytes")):
+            if expected is not None and expected != size:
+                return [f"size mismatch: recorded {expected}, found {size}"]
+        hashes = [h for h in (clip.get("sha256"), manifest_clip.get("sha256")) if h is not None]
+        if hashes:
+            digest = sha256_file(path)
+            if any(h != digest for h in hashes):
+                return ["SHA-256 mismatch"]
+        if deep:
+            return deep_verify_clip(path).errors
+    except OSError as exc:
+        return [f"cannot inspect published file: {exc}"]
+    return []
 
 
 def _compare(
@@ -153,163 +202,319 @@ def _compare(
     manifest: dict[str, object] | None,
     out_dir: Path,
     deep: bool,
-) -> list[dict[str, object]]:
-    """Compare job state across database, manifest, and disk. Returns mismatches."""
-    mismatches: list[dict[str, object]] = []
+) -> bool:
+    try:
+        manifest_rows = manifest_clips(manifest)
+    except ValueError as exc:
+        console.print(f"[red]MISMATCH[/red] {exc}", highlight=False)
+        return True
 
-    clips = load_job_clips(db_path, job_id)
-    db_by_index = {cast(int, c["index"]): c for c in clips}
-
-    table = Table(title="Verify results", show_lines=False)
-    table.add_column("clip")
-    table.add_column("db state")
-    table.add_column("disk")
-    table.add_column("match")
-
-    total = cast(int, job["total_clips"]) if job["total_clips"] is not None else len(clips)
-
-    for i in range(1, total + 1):
-        db_row = db_by_index.get(i)
-        db_state = db_row["state"] if db_row else "missing"
-        disk_path = out_dir / f"clip_{i:04d}.webm"
-        disk_exists = disk_path.is_file()
-        disk_size = disk_path.stat().st_size if disk_exists else 0
-
-        manifest_row = None
-        if manifest is not None:
-            for m in cast_list(manifest.get("clips", [])):
-                if cast(int, m["index"]) == i:
-                    manifest_row = m
-                    break
-
-        manifest_state = manifest_row["state"] if manifest_row else "missing"
-
-        # Decide match: db state and disk presence should agree for COMPLETED.
-        match = True
-        reasons: list[str] = []
-
-        if db_row:
-            if db_state == ClipState.COMPLETED.value:
-                if not disk_exists:
-                    match = False
-                    reasons.append("db says COMPLETED but file missing on disk")
-                elif db_row["size_bytes"] is not None:
-                    db_size = cast(int, db_row["size_bytes"])
-                    if disk_size != db_size:
-                        match = False
-                        reasons.append(f"size mismatch: db {db_size} vs disk {disk_size}")
-            elif disk_exists and db_state not in {
-                ClipState.NEEDS_REVIEW.value,
-                ClipState.FAILED.value,
-                ClipState.FAILED_SIZE.value,
-                ClipState.FAILED_LIMIT.value,
-            }:
-                # A terminal non-completed state with a file on disk is OK
-                # (NEEDS_REVIEW keeps the file)
-                match = False
-                reasons.append(f"file on disk but db state is {db_state}")
-
-        if manifest_row and manifest_state != db_state:
-            match = False
-            reasons.append(f"manifest state {manifest_state} != db state {db_state}")
-
-        if deep and disk_exists and db_state == ClipState.COMPLETED.value:
-            v = verify_clip(disk_path)
-            if not v.valid:
-                match = False
-                reasons.append(f"deep verify failed: {'; '.join(v.errors)}")
-
-        status = "OK" if match else "MISMATCH"
-        if not match:
-            mismatches.append(
-                {
-                    "index": i,
-                    "db_state": db_state,
-                    "manifest_state": manifest_state,
-                    "disk_exists": disk_exists,
-                    "reasons": reasons,
-                }
-            )
-
-        table.add_row(
-            str(i),
-            str(db_state),
-            f"{'yes' if disk_exists else 'no'} ({disk_size:,} B)",
-            f"[{'green' if match else 'red'}]{status}[/{'green' if match else 'red'}]",
+    db_rows = {cast(int, c["index"]): c for c in load_job_clips(db_path, job_id)}
+    total = cast(int, job["total_clips"])
+    width = max(4, len(str(total)))
+    files = {
+        int(digits): path
+        for path in out_dir.glob("clip_*.webm")
+        if (digits := path.stem.removeprefix("clip_")).isascii()
+        and digits.isdecimal()
+        and len(digits) <= 20
+    }
+    mismatch = False
+    if manifest is not None and (
+        manifest.get("job_id") != job_id
+        or any(
+            manifest.get(key) not in (None, job.get(key))
+            for key in ("state", "total_clips", "completed_clips", "failed_clips", "review_clips")
         )
+    ):
+        console.print("[red]MISMATCH[/red] manifest and database job metadata differ")
+        mismatch = True
+    if len(db_rows) != total:
+        console.print("[red]MISMATCH[/red] database does not contain every planned clip")
+        mismatch = True
 
+    table = Table(title="Verify results")
+    table.add_column("clip")
+    table.add_column("match")
+    table.add_column("details")
+    for index in sorted(db_rows.keys() | manifest_rows.keys() | files.keys()):
+        db_row = db_rows.get(index)
+        manifest_row = manifest_rows.get(index)
+        reasons: list[str] = []
+        if index < 1 or index > total:
+            reasons.append("clip index is outside the job plan")
+        if db_row is None or manifest_row is None:
+            reasons.append("missing database or manifest clip record")
+        elif db_row["state"] != manifest_row.get("state"):
+            reasons.append("database and manifest clip states differ")
+        else:
+            for key in ("start_us", "duration_us"):
+                if key in manifest_row and manifest_row[key] != db_row[key]:
+                    reasons.append(f"recorded {key} differs")
+            if db_row["state"] in _PUBLISHED:
+                reasons.extend(clip_issues(out_dir, db_row, manifest_row, deep=deep, total=total))
+            elif index in files and db_row["state"] not in _FAILED:
+                reasons.append(f"file on disk with state {db_row['state']}")
+        mismatch |= bool(reasons)
+        table.add_row(
+            f"{index:0{width}d}", "[red]MISMATCH" if reasons else "[green]OK", "; ".join(reasons)
+        )
     console.print(table)
-    return mismatches
+    return mismatch
 
 
 def _rebuild_from_manifest(
     console: Console,
     db_path: Path,
-    job_id: int,
-    job: dict[str, object],
+    input_path: Path,
     manifest: dict[str, object],
     out_dir: Path,
+    *,
+    deep: bool = False,
 ) -> None:
-    """Rebuild clip rows from the manifest and on-disk files (repair path)."""
-    console.print(f"[bold cyan]Rebuilding job {job_id} from manifest and disk.[/bold cyan]")
+    """Repair a healthy database in place, or install a fully rebuilt database."""
+    records = manifest_clips(manifest)
+    if not records:
+        raise ValueError("manifest contains no clip records")
+    if db_path.is_symlink():
+        raise ValueError("database path is a symbolic link")
+    recorded_input = manifest.get("input_path")
+    if recorded_input is not None and (
+        not isinstance(recorded_input, str) or Path(recorded_input).resolve() != input_path
+    ):
+        raise ValueError("manifest belongs to a different input")
 
-    clips = load_job_clips(db_path, job_id)
-    db_by_index = {cast(int, c["index"]): c for c in clips}
-
-    repaired = 0
-    for m in cast_list(manifest.get("clips", [])):
-        i = cast(int, m["index"])
-        state = str(m.get("state", "UNKNOWN"))
-        path = m.get("path")
-
-        p = Path(cast(str, path)) if path else None
-        if p is not None:
-            disk_ok = p.is_file()
-            disk_size = p.stat().st_size if disk_ok else 0
-        else:
-            disk_ok = False
-            disk_size = 0
-
-        # Map manifest state to a valid clip state; unknown -> NEEDS_REVIEW
+    damaged = db_path.exists()
+    if damaged:
         try:
-            clip_state = ClipState(state)
-        except ValueError:
-            clip_state = ClipState.NEEDS_REVIEW
+            conn = _connect(db_path)
+            try:
+                check = conn.execute("PRAGMA quick_check").fetchone()
+                if check != ("ok",):
+                    raise sqlite3.DatabaseError("SQLite integrity check failed")
+                repaired = _repair_rows(conn, db_path, input_path, out_dir, manifest, records, deep)
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError as exc:
+            if (
+                getattr(exc, "sqlite_errorcode", None)
+                not in (
+                    sqlite3.SQLITE_CORRUPT,
+                    sqlite3.SQLITE_NOTADB,
+                )
+                and str(exc) != "SQLite integrity check failed"
+            ):
+                raise
+        else:
+            atomic_write_json(out_dir / "manifest.json", repaired)
+            console.print(f"[green]Rebuilt:[/green] {len(records)} clip records reconciled.")
+            return
 
-        # If the file is gone, the clip cannot be COMPLETED
-        if clip_state == ClipState.COMPLETED and not disk_ok:
-            clip_state = ClipState.FAILED
+    if recorded_input is None:
+        raise ValueError("legacy manifest does not identify its input without a database")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".clipforge-rebuild-", dir=db_path.parent) as work:
+        replacement = Path(work) / db_path.name
+        conn = _connect(replacement)
+        try:
+            repaired = _repair_rows(conn, replacement, input_path, out_dir, manifest, records, deep)
+        finally:
+            conn.close()
+        if damaged:
+            sidecars = [db_path.with_name(f"{db_path.name}{suffix}") for suffix in ("-wal", "-shm")]
+            if any(p.exists() for p in sidecars):
+                raise ValueError(
+                    "corrupt database has WAL files; preserve it and its WAL files "
+                    "elsewhere before rebuilding"
+                )
+            backup_dir = Path(tempfile.mkdtemp(prefix="clipforge-corrupt-", dir=db_path.parent))
+            shutil.copy2(db_path, backup_dir / db_path.name)
+            console.print(f"Saved the damaged database in {backup_dir}")
+            atomic_publish(replacement, db_path)
+        else:
+            os.link(replacement, db_path)
+    atomic_write_json(out_dir / "manifest.json", repaired)
+    console.print(f"[green]Rebuilt:[/green] {len(records)} clip records reconciled.")
 
-        db_row = db_by_index.get(i)
-        if db_row is None:
-            # Insert a new clip row (should be rare in a rebuild)
-            insert_clip(db_path, job_id, i, 0, 0)
-            repaired += 1
 
-        update_clip_state(
-            db_path,
-            job_id,
-            i,
-            clip_state,
-            output_path=Path(cast(str, path)) if path else None,
-            size_bytes=disk_size if disk_ok else 0,
+def _repair_rows(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    input_path: Path,
+    out_dir: Path,
+    manifest: dict[str, object],
+    records: dict[int, dict[str, object]],
+    deep: bool,
+) -> dict[str, object]:
+    init_schema(conn)
+    found = job_exists(db_path, input_path, out_dir)
+    if not found and (jobs_at_output(db_path, out_dir) or manifest.get("input_path") is None):
+        raise ValueError("cannot establish that this manifest owns the output directory")
+    existing = load_job(db_path, found[0]) if found else None
+    old_clips = (
+        {cast(int, row["index"]): row for row in load_job_clips(db_path, found[0])} if found else {}
+    )
+    if found and manifest.get("job_id") != found[0]:
+        raise ValueError("manifest job id does not match the existing job")
+    total = manifest.get("total_clips", existing["total_clips"] if existing else max(records))
+    if type(total) is not int or total < max(records.keys() | old_clips.keys()):
+        raise ValueError("manifest has an invalid planned clip count")
+    snapshot = existing["config_snapshot"] if existing else manifest.get("config_snapshot")
+    if not isinstance(snapshot, dict):
+        snapshot = {"input_fingerprint": fingerprint(input_path)}
+
+    rebuilt_records: list[dict[str, object]] = []
+    with transaction(conn):
+        if found:
+            job_id = found[0]
+        else:
+            wanted = manifest.get("job_id")
+            if type(wanted) is not int or not 0 < wanted < 2**63:
+                raise ValueError("manifest has an invalid job id")
+            if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (wanted,)).fetchone():
+                wanted = None
+            cursor = conn.execute(
+                "INSERT INTO jobs (id,input_path,output_dir,state,config_snapshot,created_at,"
+                "updated_at) VALUES (?,?,?,?,?,?,?)",
+                (
+                    wanted,
+                    str(input_path),
+                    str(out_dir),
+                    JobState.INTERRUPTED.value,
+                    json.dumps(snapshot),
+                    time.time(),
+                    time.time(),
+                ),
+            )
+            assert cursor.lastrowid is not None
+            job_id = cursor.lastrowid
+
+        known_rows = old_clips | records
+        for index, record in sorted(known_rows.items()):
+            previous = old_clips.get(index, {})
+            start = record.get("start_us", previous.get("start_us"))
+            duration = record.get("duration_us", previous.get("duration_us"))
+            if type(start) is not int or start < 0 or type(duration) is not int or duration <= 0:
+                raise ValueError(f"missing or invalid timing for clip {index}")
+            state = ClipState(cast(str, record.get("state")))
+            path = None
+            size = 0
+            error = record.get("error", previous.get("error_message"))
+            if state.value in _PUBLISHED:
+                stored_path = (
+                    record.get("path") or record.get("output_path") or previous.get("output_path")
+                )
+                issues = clip_issues(
+                    out_dir,
+                    {"index": index},
+                    {**record, "path": stored_path},
+                    deep=deep,
+                    total=total,
+                )
+                if issues:
+                    state, error = ClipState.FAILED, "; ".join(issues)
+                else:
+                    name = (
+                        Path(stored_path).name
+                        if isinstance(stored_path, str)
+                        else (f"clip_{index:0{max(4, len(str(total)))}d}.webm")
+                    )
+                    path = str(out_dir / name)
+                    size = Path(path).stat().st_size
+            elif state in (ClipState.ENCODING, ClipState.VERIFYING, ClipState.RETRYING):
+                state = ClipState.PENDING
+
+            digest = (record.get("sha256") or sha256_file(Path(path))) if path else None
+            quality_score = record.get("quality_score", previous.get("quality_score"))
+            if quality_score == float("inf"):
+                quality_score = "inf"
+            rebuilt_records.append(
+                {
+                    **previous,
+                    **record,
+                    "index": index,
+                    "start_us": start,
+                    "duration_us": duration,
+                    "state": state.value,
+                    "path": path,
+                    "size_bytes": size,
+                    "error": error,
+                    "quality_score": quality_score,
+                    "sha256": digest,
+                }
+            )
+            conn.execute(
+                """INSERT INTO clips (
+                job_id, "index", start_us, duration_us, state, output_path, size_bytes,
+                error_message,
+                size_attempts, fault_retries, total_encodes, two_pass, crf, degradation,
+                quality_metric, quality_score, quality_threshold, sha256
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (job_id, "index") DO UPDATE SET
+                    start_us=excluded.start_us, duration_us=excluded.duration_us,
+                    state=excluded.state,
+                    output_path=excluded.output_path, size_bytes=excluded.size_bytes,
+                    error_message=excluded.error_message, size_attempts=excluded.size_attempts,
+                    fault_retries=excluded.fault_retries, total_encodes=excluded.total_encodes,
+                    two_pass=excluded.two_pass, crf=excluded.crf, degradation=excluded.degradation,
+                    quality_metric=excluded.quality_metric, quality_score=excluded.quality_score,
+                    quality_threshold=excluded.quality_threshold, sha256=excluded.sha256
+                """,
+                (
+                    job_id,
+                    index,
+                    start,
+                    duration,
+                    state.value,
+                    path,
+                    size,
+                    error,
+                    record.get("size_attempts", previous.get("size_attempts", 0)),
+                    record.get("fault_retries", previous.get("fault_retries", 0)),
+                    record.get("total_encodes", previous.get("total_encodes", 0)),
+                    record.get("two_pass", previous.get("two_pass", False)),
+                    record.get("crf", previous.get("crf", 32)),
+                    json.dumps(record.get("degradation", previous.get("degradation", []))),
+                    record.get("quality_metric", previous.get("quality_metric")),
+                    float("inf") if quality_score == "inf" else quality_score,
+                    record.get("quality_threshold", previous.get("quality_threshold")),
+                    digest,
+                ),
+            )
+
+        counts = dict(
+            conn.execute(
+                "SELECT state, count(*) FROM clips WHERE job_id = ? GROUP BY state", (job_id,)
+            )
         )
-        repaired += 1
-
-    # Recompute job counters
-    completed = sum(
-        1 for m in cast_list(manifest.get("clips", [])) if str(m.get("state")) == "COMPLETED"
-    )
-    total = len(cast_list(manifest.get("clips", [])))
-    new_state = JobState.COMPLETED_WITH_ISSUES if completed < total else JobState.COMPLETED
-    set_job_state(db_path, job_id, new_state)
-    set_job_counts(db_path, job_id, total, completed, total - completed, 0)
-
-    console.print(
-        f"[bold green]Rebuilt:[/bold green] {repaired} clip row(s) reconciled from manifest."
-    )
-
-
-def cast_list(value: object) -> list[dict[str, object]]:
-    """Return the value as a list of dicts (manifest rows come back as list)."""
-    return list(value) if isinstance(value, list) else []
+        completed = counts.get(ClipState.COMPLETED.value, 0)
+        failed = sum(counts.get(state, 0) for state in _FAILED)
+        review = counts.get(ClipState.NEEDS_REVIEW.value, 0)
+        if completed + failed + review < total:
+            final_state = JobState.INTERRUPTED
+        elif failed or review:
+            final_state = JobState.COMPLETED_WITH_ISSUES if completed or review else JobState.FAILED
+        else:
+            final_state = JobState.COMPLETED
+        source_state = existing["state"] if existing else manifest.get("state")
+        if source_state == JobState.PAUSED.value and final_state == JobState.INTERRUPTED:
+            final_state = JobState.PAUSED
+        if source_state == JobState.CANCELLED.value:
+            final_state = JobState.CANCELLED
+        conn.execute(
+            "UPDATE jobs SET state=?, total_clips=?, completed_clips=?, failed_clips=?, "
+            "review_clips=?, updated_at=? WHERE id=?",
+            (final_state.value, total, completed, failed, review, time.time(), job_id),
+        )
+    return {
+        "job_id": job_id,
+        "input_path": str(input_path),
+        "config_snapshot": snapshot,
+        "state": final_state.value,
+        "clip_count": len(rebuilt_records),
+        "total_clips": total,
+        "completed_clips": completed,
+        "failed_clips": failed,
+        "review_clips": review,
+        "clips": rebuilt_records,
+    }
