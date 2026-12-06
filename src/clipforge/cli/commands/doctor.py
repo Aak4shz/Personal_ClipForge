@@ -200,7 +200,7 @@ def container_support(runner: Runner = system_runner) -> tuple[list[FormatSuppor
 
 def _render(components: list[Component], families: list[FormatSupport], demuxers: int) -> None:
     console = Console()
-    table = Table(title="clipforge doctor", show_lines=False)
+    table = Table(title="psclip doctor", show_lines=False)
     table.add_column("component")
     table.add_column("status")
     table.add_column("detail")
@@ -240,5 +240,5 @@ def run() -> None:
         raise DependencyError(
             what="missing required components: " + ", ".join(missing),
             meaning="ClipForge cannot probe or split video until these are installed",
-            fix="install FFmpeg (Arch: sudo pacman -S ffmpeg), then run `clipforge doctor` again",
+            fix="install FFmpeg (Arch: sudo pacman -S ffmpeg), then run `psclip doctor` again",
         )
