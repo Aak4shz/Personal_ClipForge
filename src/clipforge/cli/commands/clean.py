@@ -18,13 +18,24 @@ def _find_orphans(output_dir: Path) -> list[Path]:
     """Locate orphan temporary artifacts; never touch finished clips, manifest, or report."""
     candidates: list[Path] = []
     tmp_dir = output_dir / ".clipforge_tmp"
-    if tmp_dir.is_dir():
+    if not tmp_dir.is_symlink() and tmp_dir.is_dir():
         for p in sorted(tmp_dir.iterdir()):
-            if p.is_file() and (p.name.endswith(".part") or "_passlog" in p.name):
+            if (
+                not p.is_symlink()
+                and p.is_file()
+                and (p.name.endswith(".part") or "_passlog" in p.name)
+            ):
                 candidates.append(p)
-    for pattern in ("*.part", "*_passlog*", ".manifest.json.tmp", ".report.json.tmp"):
+    for pattern in (
+        "*.part",
+        "*_passlog*",
+        ".manifest.json.tmp",
+        ".report.json.tmp",
+        ".manifest.json.tmp-*",
+        ".report.json.tmp-*",
+    ):
         for p in sorted(output_dir.glob(pattern)):
-            if p.is_file() and p not in candidates:
+            if not p.is_symlink() and p.is_file() and p not in candidates:
                 candidates.append(p)
     return candidates
 
@@ -86,7 +97,7 @@ def run(
                 removed += 1
 
         tmp_dir = target / ".clipforge_tmp"
-        if tmp_dir.is_dir():
+        if not tmp_dir.is_symlink() and tmp_dir.is_dir():
             with contextlib.suppress(OSError):
                 if not any(tmp_dir.iterdir()):
                     tmp_dir.rmdir()
