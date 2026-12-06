@@ -18,7 +18,13 @@ from clipforge.cli.exit_codes import ExitCode
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ClipState, JobState
 from clipforge.core.errors import UsageError
-from clipforge.manager.recovery import config_from_snapshot, plan_from_snapshot
+from clipforge.manager.locks import JobLock
+from clipforge.manager.recovery import (
+    config_from_snapshot,
+    plan_from_snapshot,
+    recover_publications,
+    validate_saved_boundaries,
+)
 from clipforge.manager.scheduler import ClipResult, run_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
@@ -29,7 +35,7 @@ from clipforge.storage.repo import (
     job_exists,
     load_job,
     load_job_clips,
-    update_clip_state,
+    requeue_clips,
 )
 from clipforge.storage.schema import init_schema
 from clipforge.utils.hashing import fingerprint, fingerprints_match
@@ -147,134 +153,132 @@ def run(
     finally:
         conn.close()
 
-    found = job_exists(db_path, input_path, out_dir)
-    if found is None:
-        raise UsageError(
-            what=f"no job to reprocess for {input_path} -> {out_dir}",
-            meaning="no clipforge job row exists for this input and output folder",
-            fix="run `clipforge split <input> --output <out_dir>` first to create a job",
-        )
-    job_id, state = found
-
-    job = load_job(db_path, job_id)
-    if job is None:
-        raise UsageError(
-            what=f"job {job_id} row missing from database",
-            meaning="the job row referenced by the duplicate check could not be loaded",
-            fix=f"check the database file at {db_path} is intact",
-        )
-
-    # Fingerprint guard (RULE-26)
-    stored = job.get("config_snapshot") or {}
-    stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
-    current_fp = fingerprint(input_path)
-    if not fingerprints_match(stored_fp, current_fp):
-        raise UsageError(
-            what="input file changed since the job was created",
-            meaning="the stored fingerprint does not match the current input file",
-            fix="re-run `clipforge split` on the current input, or point "
-            "--output at a different folder",
-        )
-
-    clips_rows = load_job_clips(db_path, job_id)
-    by_index = {cast(int, c["index"]): c for c in clips_rows}
-
-    missing = [i for i in wanted if i not in by_index]
-    if missing:
-        raise UsageError(
-            what=f"clip(s) not found in job {job_id}: {missing}",
-            meaning=f"the job only has clips {sorted(by_index)}",
-            fix="check the clip index; run `clipforge status <input>` to list clips",
-        )
-
-    # RULE-66: completed clips need --force to be reprocessed.
-    to_reprocess: list[int] = []
-    for i in wanted:
-        c = by_index[i]
-        if c["state"] == ClipState.COMPLETED.value and not force:
-            console.print(
-                f"[yellow]skip[/yellow] clip {i} is COMPLETED; pass --force to reprocess it"
+    with JobLock(out_dir):
+        found = job_exists(db_path, input_path, out_dir)
+        if found is None:
+            raise UsageError(
+                what=f"no job to reprocess for {input_path} -> {out_dir}",
+                meaning="no clipforge job row exists for this input and output folder",
+                fix="run `clipforge split <input> --output <out_dir>` first to create a job",
             )
-            continue
-        to_reprocess.append(i)
+        job_id, state = found
 
-    if not to_reprocess:
-        console.print("[bold yellow]Nothing to reprocess.[/bold yellow]")
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
+        job = load_job(db_path, job_id)
+        if job is None:
+            raise UsageError(
+                what=f"job {job_id} row missing from database",
+                meaning="the job row referenced by the duplicate check could not be loaded",
+                fix=f"check the database file at {db_path} is intact",
+            )
 
-    console.print(
-        f"[bold cyan]Reprocessing job {job_id}[/bold cyan] (was {state}) "
-        f"in [green]{out_dir}[/green] — {len(to_reprocess)} clip(s): {to_reprocess}"
-    )
+        # Fingerprint guard (RULE-26)
+        stored = job.get("config_snapshot") or {}
+        stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
+        current_fp = fingerprint(input_path)
+        if not fingerprints_match(stored_fp, current_fp):
+            raise UsageError(
+                what="input file changed since the job was created",
+                meaning="the stored fingerprint does not match the current input file",
+                fix="re-run `clipforge split` on the current input, or point "
+                "--output at a different folder",
+            )
 
-    ffprobe_res = run_ffprobe(input_path)
-    probe_data = normalize(ffprobe_res, input_path)
-    config = config_from_snapshot(stored)
-    config.paths.database = db_path
-    plan = plan_from_snapshot(probe_data, stored, config)
+        clips_rows = load_job_clips(db_path, job_id)
+        by_index = {cast(int, c["index"]): c for c in clips_rows}
 
-    def _reset_selected() -> None:
+        missing = [i for i in wanted if i not in by_index]
+        if missing:
+            raise UsageError(
+                what=f"clip(s) not found in job {job_id}: {missing}",
+                meaning=f"the job only has clips {sorted(by_index)}",
+                fix="check the clip index; run `clipforge status <input>` to list clips",
+            )
+
+        # RULE-66: completed clips need --force to be reprocessed.
+        to_reprocess: list[int] = []
+        for i in wanted:
+            c = by_index[i]
+            if c["state"] == ClipState.COMPLETED.value and not force:
+                console.print(
+                    f"[yellow]skip[/yellow] clip {i} is COMPLETED; pass --force to reprocess it"
+                )
+                continue
+            to_reprocess.append(i)
+
+        if not to_reprocess:
+            console.print("[bold yellow]Nothing to reprocess.[/bold yellow]")
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
+
+        console.print(
+            f"[bold cyan]Reprocessing job {job_id}[/bold cyan] (was {state}) "
+            f"in [green]{out_dir}[/green] — {len(to_reprocess)} clip(s): {to_reprocess}"
+        )
+
+        ffprobe_res = run_ffprobe(input_path)
+        probe_data = normalize(ffprobe_res, input_path)
+        config = config_from_snapshot(stored)
+        config.paths.database = db_path
+        plan = plan_from_snapshot(probe_data, stored, config)
+        validate_saved_boundaries(plan, clips_rows, total=job["total_clips"])
+        recover_publications(out_dir, clips_rows)
+        requeue_clips(db_path, job_id, state, to_reprocess)
+
+        def _on_clip_start(idx: int, total: int) -> None:
+            console.print(f"  Encoding clip {idx}/{total}...", end="\r")
+
+        def _on_clip_done(res: ClipResult) -> None:
+            if res.state == ClipState.COMPLETED:
+                size_mib = res.size_bytes / (1024 * 1024)
+                console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
+            else:
+                console.print(
+                    f"  [red]✗[/red] clip_{res.index:04d}: {res.state.value} - {res.error_message}"
+                )
+
+        job_res = run_job(
+            plan=plan,
+            probe=probe_data,
+            config=config,
+            output_dir=out_dir,
+            db_path=db_path,
+            job_id=job_id,
+            on_clip_start=_on_clip_start,
+            on_clip_done=_on_clip_done,
+        )
+
+        # Record a reprocess attempt history row per affected clip (RULE-24 append-only).
+        after = {cast(int, row["index"]): row for row in load_job_clips(db_path, job_id)}
+        attempt_no = 1
         for i in to_reprocess:
-            update_clip_state(db_path, job_id, i, ClipState.PENDING)
-
-    _reset_selected()
-
-    def _on_clip_start(idx: int, total: int) -> None:
-        console.print(f"  Encoding clip {idx}/{total}...", end="\r")
-
-    def _on_clip_done(res: ClipResult) -> None:
-        if res.state == ClipState.COMPLETED:
-            size_mib = res.size_bytes / (1024 * 1024)
-            console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
-        else:
-            console.print(
-                f"  [red]✗[/red] clip_{res.index:04d}: {res.state.value} - {res.error_message}"
+            row = after.get(i)
+            size = cast(int, row["size_bytes"]) if row and row["size_bytes"] is not None else 0
+            result = "success" if row and row["state"] == ClipState.COMPLETED.value else "failed"
+            append_attempt(
+                db_path,
+                job_id,
+                i,
+                attempt_no,
+                "reprocess",
+                result,
+                size_bytes=size,
             )
+            attempt_no += 1
 
-    job_res = run_job(
-        plan=plan,
-        probe=probe_data,
-        config=config,
-        output_dir=out_dir,
-        db_path=db_path,
-        job_id=job_id,
-        on_clip_start=_on_clip_start,
-        on_clip_done=_on_clip_done,
-    )
-
-    # Record a reprocess attempt history row per affected clip (RULE-24 append-only).
-    attempt_no = 1
-    for i in to_reprocess:
-        after = load_job_clips(db_path, job_id)
-        row = next((c for c in after if cast(int, c["index"]) == i), None)
-        size = cast(int, row["size_bytes"]) if row and row["size_bytes"] is not None else 0
-        result = "success" if row and row["state"] == ClipState.COMPLETED.value else "failed"
-        append_attempt(
-            db_path,
-            job_id,
-            i,
-            attempt_no,
-            "reprocess",
-            result,
-            size_bytes=size,
+        render_terminal_summary(
+            console,
+            input_path=input_path,
+            output_dir=out_dir,
+            state=job_res.state,
+            total_clips=job_res.total_clips,
+            completed_clips=job_res.completed_clips,
+            failed_clips=job_res.failed_clips,
+            review_clips=job_res.review_clips,
         )
-        attempt_no += 1
-
-    render_terminal_summary(
-        console,
-        input_path=input_path,
-        output_dir=out_dir,
-        state=job_res.state,
-        total_clips=job_res.total_clips,
-        completed_clips=job_res.completed_clips,
-        failed_clips=job_res.failed_clips,
-        review_clips=job_res.review_clips,
-    )
-    if job_res.state == JobState.COMPLETED:
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
-    elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
-        raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
-    elif job_res.state == JobState.INTERRUPTED:
-        raise typer.Exit(code=ExitCode.INTERRUPTED.value)
-    else:
-        raise typer.Exit(code=ExitCode.FATAL.value)
+        if job_res.state == JobState.COMPLETED:
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
+        elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
+            raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
+        elif job_res.state == JobState.INTERRUPTED:
+            raise typer.Exit(code=ExitCode.INTERRUPTED.value)
+        else:
+            raise typer.Exit(code=ExitCode.FATAL.value)
