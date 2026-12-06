@@ -119,7 +119,10 @@ def run(
     clips = load_job_clips(db_path, resolved_id)
 
     if json_output:
-        typer.echo(json.dumps({"job": job, "clips": clips}, indent=2))
+        for clip in clips:
+            if clip["quality_score"] == float("inf"):
+                clip["quality_score"] = "inf"
+        typer.echo(json.dumps({"job": job, "clips": clips}, indent=2, allow_nan=False))
         raise typer.Exit(code=ExitCode.SUCCESS.value)
 
     console.print(
