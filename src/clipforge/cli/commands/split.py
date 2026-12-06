@@ -7,6 +7,7 @@ without encoding. Full encoding lands in Phase 5.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -17,7 +18,6 @@ from rich.table import Table
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import (
     MAX_CLIP_SIZE_BYTES,
-    TARGET_CLIP_SIZE_BYTES,
     ExitCode,
     JobState,
 )
@@ -494,7 +494,7 @@ def run(
         tail_policy=eff_tail,
         min_tail_seconds=eff_min_tail,
         audio_channels_policy=eff_audio_channels,
-        target_bytes=TARGET_CLIP_SIZE_BYTES,
+        target_bytes=cfg.output.target_size_bytes,
     )
 
     if dry_run:
@@ -513,10 +513,17 @@ def run(
         if dup is not None:
             dup_id, dup_state = dup
             if dup_state in (JobState.INTERRUPTED.value, JobState.PAUSED.value):
-                fix = (
-                    f'run `clipforge resume "{input_path}" --output "{out_dir}"`, '
-                    "or pass a different --output folder"
+                command = shlex.join(
+                    [
+                        "clipforge",
+                        "resume",
+                        "--output",
+                        str(out_dir.resolve()),
+                        "--",
+                        str(input_path.resolve()),
+                    ]
                 )
+                fix = f"run `{command}`, or pass a different --output folder"
             else:
                 fix = (
                     f"run `clipforge status --job-id {dup_id}`, or pass a different --output folder"
@@ -584,12 +591,12 @@ def run(
                     "error": c.error_message,
                     "degradation": list(c.degradation),
                     "quality_metric": c.quality_metric,
-                    "quality_score": c.quality_score,
+                    "quality_score": "inf" if c.quality_score == float("inf") else c.quality_score,
                 }
                 for c in job_res.clip_results
             ],
         }
-        typer.echo(json.dumps(summary, indent=2))
+        typer.echo(json.dumps(summary, indent=2, allow_nan=False))
     elif not json_progress:
         render_terminal_summary(
             console,
