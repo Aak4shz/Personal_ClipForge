@@ -18,7 +18,13 @@ from clipforge.cli.exit_codes import ExitCode
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import JobState
 from clipforge.core.errors import UsageError
-from clipforge.manager.recovery import config_from_snapshot, plan_from_snapshot, prepare_resume
+from clipforge.manager.locks import JobLock
+from clipforge.manager.recovery import (
+    config_from_snapshot,
+    plan_from_snapshot,
+    prepare_resume,
+    validate_saved_boundaries,
+)
 from clipforge.manager.scheduler import ClipResult, run_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
@@ -26,6 +32,7 @@ from clipforge.storage.db import _connect
 from clipforge.storage.repo import (
     list_jobs,
     load_job,
+    load_job_clips,
     set_job_priority,
     set_job_state,
 )
@@ -119,7 +126,8 @@ def run(
         if state == JobState.PAUSED.value:
             console.print(f"[yellow]Already paused:[/yellow] job {job_id}")
             raise typer.Exit(code=ExitCode.SUCCESS.value)
-        set_job_state(db_path, job_id, JobState.PAUSED)
+        if not set_job_state(db_path, job_id, JobState.PAUSED, expected=state):
+            raise UsageError(what=f"job {job_id} changed state before pausing")
         console.print(
             f"[bold yellow]Paused:[/bold yellow] job {job_id}; "
             "the active clip finishes, the rest stay pending"
@@ -142,23 +150,25 @@ def run(
         )
         raise typer.Exit(code=ExitCode.SUCCESS.value)
 
-    # resume
+    # Re-read the state only after the output lock is held.
     job = _require_job(db_path, job_id)
     assert job_id is not None
-    state = str(job["state"])
-    if state in _TERMINAL_STATES:
-        console.print(
-            f"[bold yellow]Already {state}:[/bold yellow] "
-            f"{job['completed_clips']}/{job['total_clips']} clips"
-        )
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
-    if state not in {JobState.PAUSED.value, JobState.INTERRUPTED.value}:
-        raise UsageError(
-            what=f"cannot resume job {job_id} in state {state}",
-            meaning="only paused or interrupted jobs can be resumed",
-            fix="pause the job first, or use `clipforge retry` for failed clips",
-        )
-    _resume_job(console, db_path, job_id, job)
+    with JobLock(Path(cast(str, job["output_dir"]))):
+        job = _require_job(db_path, job_id)
+        state = str(job["state"])
+        if state in _TERMINAL_STATES:
+            console.print(
+                f"[bold yellow]Already {state}:[/bold yellow] "
+                f"{job['completed_clips']}/{job['total_clips']} clips"
+            )
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
+        if state not in {JobState.PAUSED.value, JobState.INTERRUPTED.value}:
+            raise UsageError(
+                what=f"cannot resume job {job_id} in state {state}",
+                meaning="only paused or interrupted jobs can be resumed",
+                fix="pause the job first, or use `clipforge retry` for failed clips",
+            )
+        _resume_job(console, db_path, job_id, job)
 
 
 def _render_list(console: Console, db_path: Path) -> None:
@@ -213,10 +223,11 @@ def _resume_job(
         )
 
     probe_data = normalize(run_ffprobe(input_path), input_path)
-    prepare_resume(db_path, input_path, out_dir)
     config = config_from_snapshot(stored)
     config.paths.database = db_path
     plan = plan_from_snapshot(probe_data, stored, config)
+    validate_saved_boundaries(plan, load_job_clips(db_path, job_id), total=job["total_clips"])
+    prepare_resume(db_path, input_path, out_dir)
 
     def _on_done(result: ClipResult) -> None:
         if result.state.value == "COMPLETED":
