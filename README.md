@@ -83,6 +83,8 @@ pipx install git+https://github.com/Aak4shz/Personal_ClipForge.git
 makepkg -si
 ```
 
+The v1.0.0 recipe uses a checksum-verified source snapshot until a tagged release is available.
+
 The `PKGBUILD` depends on system `ffmpeg` and Arch's packaged Python dependencies, and installs `/usr/bin/clipforge`, the `clipforge(1)` man page, the `GPL-3.0-only` license, and bash/zsh completion files.
 
 ### Shell completion and man page
@@ -475,10 +477,12 @@ Completed clips are protected by default: re-encoding one requires an explicit `
 clipforge probe video.mp4
 clipforge split video.mp4 --duration 10 --max-size 4MiB --dry-run
 clipforge split video.mp4 --duration 10 --max-size 4MiB --output ./converted
-clipforge batch ./videos/ --recursive --duration 10 --max-size 4MiB
+clipforge batch ./videos/ --recursive --duration 10
 clipforge retry video.mp4 --output ./converted --failed
 clipforge reprocess video.mp4 --output ./converted --clip 17 --force --profile best
 ```
+
+To lower the size limit for batch jobs, set `output.max_size` in the ClipForge config.
 
 Exit codes, for scripting:
 
