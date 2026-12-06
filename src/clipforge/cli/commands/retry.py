@@ -16,7 +16,13 @@ from clipforge.cli.exit_codes import ExitCode
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ClipState, JobState
 from clipforge.core.errors import UsageError
-from clipforge.manager.recovery import config_from_snapshot, plan_from_snapshot
+from clipforge.manager.locks import JobLock
+from clipforge.manager.recovery import (
+    config_from_snapshot,
+    plan_from_snapshot,
+    recover_publications,
+    validate_saved_boundaries,
+)
 from clipforge.manager.scheduler import ClipResult, run_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
@@ -26,7 +32,7 @@ from clipforge.storage.repo import (
     job_exists,
     load_job,
     load_job_clips,
-    update_clip_state,
+    requeue_clips,
 )
 from clipforge.storage.schema import init_schema
 from clipforge.utils.hashing import fingerprint, fingerprints_match
@@ -121,121 +127,122 @@ def run(
     finally:
         conn.close()
 
-    found = job_exists(db_path, input_path, out_dir)
-    if found is None:
-        raise UsageError(
-            what=f"no job to retry for {input_path} -> {out_dir}",
-            meaning="no clipforge job row exists for this input and output folder",
-            fix="run `clipforge split <input> --output <out_dir>` first to create a job",
-        )
-    job_id, state = found
+    with JobLock(out_dir):
+        found = job_exists(db_path, input_path, out_dir)
+        if found is None:
+            raise UsageError(
+                what=f"no job to retry for {input_path} -> {out_dir}",
+                meaning="no clipforge job row exists for this input and output folder",
+                fix="run `clipforge split <input> --output <out_dir>` first to create a job",
+            )
+        job_id, state = found
 
-    job = load_job(db_path, job_id)
-    if job is None:
-        raise UsageError(
-            what=f"job {job_id} row missing from database",
-            meaning="the job row referenced by the duplicate check could not be loaded",
-            fix=f"check the database file at {db_path} is intact",
-        )
-
-    if state in {
-        JobState.COMPLETED.value,
-        JobState.COMPLETED_WITH_ISSUES.value,
-        JobState.CANCELLED.value,
-    }:
-        _render_done(console, job, out_dir)
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
-
-    # Fingerprint guard (RULE-26): refuse to retry if the input changed.
-    stored = job.get("config_snapshot") or {}
-    stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
-    current_fp = fingerprint(input_path)
-    if not fingerprints_match(stored_fp, current_fp):
-        raise UsageError(
-            what="input file changed since the job was created",
-            meaning="the stored fingerprint does not match the current input file",
-            fix="re-run `clipforge split` on the current input, or point "
-            "--output at a different folder",
-        )
-
-    target_states: set[str] = set()
-    if failed:
-        target_states.add(ClipState.FAILED.value)
-    if needs_review:
-        target_states.add(ClipState.NEEDS_REVIEW.value)
-
-    clips = load_job_clips(db_path, job_id)
-    reset_count = 0
-    for c in clips:
-        if c["state"] in target_states:
-            update_clip_state(db_path, job_id, cast(int, c["index"]), ClipState.PENDING)
-            reset_count += 1
-
-    if reset_count == 0:
-        console.print(
-            f"[bold yellow]Nothing to retry:[/bold yellow] no clips in "
-            f"{', '.join(sorted(target_states))} state for job {job_id}"
-        )
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
-
-    console.print(
-        f"[bold cyan]Retrying job {job_id}[/bold cyan] (was {state}) "
-        f"in [green]{out_dir}[/green] — {reset_count} clip(s) re-queued"
-    )
-
-    ffprobe_res = run_ffprobe(input_path)
-    probe_data = normalize(ffprobe_res, input_path)
-    src = ctx.get_parameter_source("profile")
-    overrides = (
-        {"output.profile": profile}
-        if src is not None and getattr(src, "name", None) == "COMMANDLINE"
-        else None
-    )
-    config = config_from_snapshot(stored, overrides=overrides)
-    config.paths.database = db_path
-    plan = plan_from_snapshot(probe_data, stored, config)
-
-    def _on_clip_start(idx: int, total: int) -> None:
-        console.print(f"  Encoding clip {idx}/{total}...", end="\r")
-
-    def _on_clip_done(res: ClipResult) -> None:
-        if res.state == ClipState.COMPLETED:
-            size_mib = res.size_bytes / (1024 * 1024)
-            console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
-        else:
-            console.print(
-                f"  [red]✗[/red] clip_{res.index:04d}: {res.state.value} - {res.error_message}"
+        job = load_job(db_path, job_id)
+        if job is None:
+            raise UsageError(
+                what=f"job {job_id} row missing from database",
+                meaning="the job row referenced by the duplicate check could not be loaded",
+                fix=f"check the database file at {db_path} is intact",
             )
 
-    job_res = run_job(
-        plan=plan,
-        probe=probe_data,
-        config=config,
-        output_dir=out_dir,
-        db_path=db_path,
-        job_id=job_id,
-        on_clip_start=_on_clip_start,
-        on_clip_done=_on_clip_done,
-    )
+        if state in {
+            JobState.COMPLETED.value,
+            JobState.CANCELLED.value,
+        }:
+            _render_done(console, job, out_dir)
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
 
-    render_terminal_summary(
-        console,
-        input_path=input_path,
-        output_dir=out_dir,
-        state=job_res.state,
-        total_clips=job_res.total_clips,
-        completed_clips=job_res.completed_clips,
-        failed_clips=job_res.failed_clips,
-        review_clips=job_res.review_clips,
-    )
-    if job_res.state == JobState.COMPLETED:
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
-    elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
-        raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
-    elif job_res.state == JobState.INTERRUPTED:
-        raise typer.Exit(code=ExitCode.INTERRUPTED.value)
-    else:
-        raise typer.Exit(code=ExitCode.FATAL.value)
+        # Fingerprint guard (RULE-26): refuse to retry if the input changed.
+        stored = job.get("config_snapshot") or {}
+        stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
+        current_fp = fingerprint(input_path)
+        if not fingerprints_match(stored_fp, current_fp):
+            raise UsageError(
+                what="input file changed since the job was created",
+                meaning="the stored fingerprint does not match the current input file",
+                fix="re-run `clipforge split` on the current input, or point "
+                "--output at a different folder",
+            )
+
+        target_states: set[str] = set()
+        if failed:
+            target_states.update(
+                {ClipState.FAILED.value, ClipState.FAILED_SIZE.value, ClipState.FAILED_LIMIT.value}
+            )
+        if needs_review:
+            target_states.add(ClipState.NEEDS_REVIEW.value)
+
+        clips = load_job_clips(db_path, job_id)
+        selected = [cast(int, c["index"]) for c in clips if c["state"] in target_states]
+        if not selected:
+            console.print(
+                f"[bold yellow]Nothing to retry:[/bold yellow] no clips in "
+                f"{', '.join(sorted(target_states))} state for job {job_id}"
+            )
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
+
+        ffprobe_res = run_ffprobe(input_path)
+        probe_data = normalize(ffprobe_res, input_path)
+        src = ctx.get_parameter_source("profile")
+        overrides = (
+            {"output.profile": profile}
+            if src is not None and getattr(src, "name", None) == "COMMANDLINE"
+            else None
+        )
+        config = config_from_snapshot(stored, overrides=overrides)
+        config.paths.database = db_path
+        plan = plan_from_snapshot(probe_data, stored, config)
+
+        validate_saved_boundaries(plan, clips, total=job["total_clips"])
+        recover_publications(out_dir, clips)
+        requeue_clips(db_path, job_id, state, selected)
+
+        console.print(
+            f"[bold cyan]Retrying job {job_id}[/bold cyan] (was {state}) "
+            f"in [green]{out_dir}[/green] — {len(selected)} clip(s) re-queued"
+        )
+
+        def _on_clip_start(idx: int, total: int) -> None:
+            console.print(f"  Encoding clip {idx}/{total}...", end="\r")
+
+        def _on_clip_done(res: ClipResult) -> None:
+            if res.state == ClipState.COMPLETED:
+                size_mib = res.size_bytes / (1024 * 1024)
+                console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
+            else:
+                console.print(
+                    f"  [red]✗[/red] clip_{res.index:04d}: {res.state.value} - {res.error_message}"
+                )
+
+        job_res = run_job(
+            plan=plan,
+            probe=probe_data,
+            config=config,
+            output_dir=out_dir,
+            db_path=db_path,
+            job_id=job_id,
+            on_clip_start=_on_clip_start,
+            on_clip_done=_on_clip_done,
+        )
+
+        render_terminal_summary(
+            console,
+            input_path=input_path,
+            output_dir=out_dir,
+            state=job_res.state,
+            total_clips=job_res.total_clips,
+            completed_clips=job_res.completed_clips,
+            failed_clips=job_res.failed_clips,
+            review_clips=job_res.review_clips,
+        )
+        if job_res.state == JobState.COMPLETED:
+            raise typer.Exit(code=ExitCode.SUCCESS.value)
+        elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
+            raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
+        elif job_res.state == JobState.INTERRUPTED:
+            raise typer.Exit(code=ExitCode.INTERRUPTED.value)
+        else:
+            raise typer.Exit(code=ExitCode.FATAL.value)
 
 
 def _render_done(console: Console, job: dict[str, object], out_dir: Path) -> None:
