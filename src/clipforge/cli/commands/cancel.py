@@ -79,7 +79,7 @@ def run(
             raise UsageError(
                 what=f"no job to cancel for {input_path} -> {out_dir}",
                 meaning="no clipforge job row exists for this input and output folder",
-                fix="run `clipforge split <input> --output <out_dir>` first to create a job",
+                fix="run `psclip split <input> --output <out_dir>` first to create a job",
             )
         job_id, _state = found
 
