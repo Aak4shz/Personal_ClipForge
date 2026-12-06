@@ -15,6 +15,7 @@ from rich.console import Console
 from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ExitCode, JobState
 from clipforge.core.errors import UsageError
+from clipforge.manager.locks import JobLock
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import job_exists, set_job_state
 from clipforge.storage.schema import init_schema
@@ -73,25 +74,27 @@ def run(
     finally:
         conn.close()
 
-    found = job_exists(db_path, input_path, out_dir)
-    if found is None:
-        raise UsageError(
-            what=f"no job to cancel for {input_path} -> {out_dir}",
-            meaning="no clipforge job row exists for this input and output folder",
-            fix="run `clipforge split <input> --output <out_dir>` first to create a job",
-        )
-    job_id, _state = found
+    with JobLock(out_dir):
+        found = job_exists(db_path, input_path, out_dir)
+        if found is None:
+            raise UsageError(
+                what=f"no job to cancel for {input_path} -> {out_dir}",
+                meaning="no clipforge job row exists for this input and output folder",
+                fix="run `clipforge split <input> --output <out_dir>` first to create a job",
+            )
+        job_id, _state = found
 
-    if _state not in {JobState.PAUSED.value, JobState.INTERRUPTED.value}:
-        raise UsageError(
-            what=f"cannot cancel job {job_id} in state {_state}",
-            meaning="only paused or interrupted jobs can be cancelled",
-            fix="wait for the job to finish, or use a different command",
-        )
+        if _state not in {JobState.PAUSED.value, JobState.INTERRUPTED.value}:
+            raise UsageError(
+                what=f"cannot cancel job {job_id} in state {_state}",
+                meaning="only paused or interrupted jobs can be cancelled",
+                fix="wait for the job to finish, or use a different command",
+            )
 
-    set_job_state(db_path, job_id, JobState.CANCELLED)
-    console.print(
-        f"[bold yellow]Cancelled:[/bold yellow] job {job_id} in [green]{out_dir}[/green] "
-        f"(was {_state}); completed clips remain on disk"
-    )
-    raise typer.Exit(code=ExitCode.SUCCESS.value)
+        if not set_job_state(db_path, job_id, JobState.CANCELLED, expected=_state):
+            raise UsageError(what=f"job {job_id} changed state before cancellation")
+        console.print(
+            f"[bold yellow]Cancelled:[/bold yellow] job {job_id} in [green]{out_dir}[/green] "
+            f"(was {_state}); completed clips remain on disk"
+        )
+        raise typer.Exit(code=ExitCode.SUCCESS.value)
