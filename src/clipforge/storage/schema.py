@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlite3
 from typing import cast
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_SQL = """
 -- Jobs: one row per split job
@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS clips (
     quality_metric TEXT,
     quality_score REAL,
     quality_threshold REAL,
+    sha256 TEXT,
     UNIQUE(job_id, "index")
 );
 
@@ -98,12 +99,19 @@ def init_schema(conn: sqlite3.Connection) -> int:
     Returns the schema version after migration.
     """
     conn.executescript(_SCHEMA_SQL)
-    _ensure_jobs_priority(conn)
-    conn.execute(_JOBS_INDEX)
-    current = cast(int, conn.execute("PRAGMA user_version").fetchone()[0])
-    if current < SCHEMA_VERSION:
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        current = SCHEMA_VERSION
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_jobs_priority(conn)
+        _ensure_clip_hash(conn)
+        conn.execute(_JOBS_INDEX)
+        current = schema_version(conn)
+        if current < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            current = SCHEMA_VERSION
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     return current
 
 
@@ -112,6 +120,12 @@ def _ensure_jobs_priority(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
     if "priority" not in columns:
         conn.execute("ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+
+
+def _ensure_clip_hash(conn: sqlite3.Connection) -> None:
+    """Additive migration v2 -> v3 for verified publication recovery."""
+    if "sha256" not in {row[1] for row in conn.execute("PRAGMA table_info(clips)")}:
+        conn.execute("ALTER TABLE clips ADD COLUMN sha256 TEXT")
 
 
 def schema_version(conn: sqlite3.Connection) -> int:
