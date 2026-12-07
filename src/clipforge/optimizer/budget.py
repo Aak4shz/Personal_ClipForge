@@ -24,6 +24,14 @@ def default_audio_bitrate_bps(channels: int | None) -> int:
     return 224_000
 
 
+def budget_audio_bitrate_bps(channels: int, duration_us: int, target_bytes: int) -> int:
+    """Keep the usual audio rate unless it would consume the entire clip budget."""
+    audio_bps = default_audio_bitrate_bps(channels)
+    if audio_bps * duration_us >= target_bytes * 8_000_000:
+        audio_bps = target_bytes * 4_000_000 // duration_us
+    return audio_bps
+
+
 def select_starting_crf(
     height: int = 1080,
     feasibility_class: str = "comfortable",
