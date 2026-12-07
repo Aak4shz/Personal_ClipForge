@@ -2,7 +2,7 @@
 
 The queue is SQLite-backed; there is no daemon. Pausing flips the job row to
 PAUSED and the scheduler stops between clips. Resuming runs the existing
-resume path synchronously, exactly like ``clipforge resume``.
+resume path synchronously, exactly like ``psclip resume``.
 """
 
 from __future__ import annotations
@@ -65,14 +65,14 @@ def _require_job(db_path: Path, job_id: int | None) -> dict[str, object]:
         raise UsageError(
             what="missing job id",
             meaning="this queue action needs a job id",
-            fix="run `clipforge queue list` and pass the id, e.g. `queue pause 3`",
+            fix="run `psclip queue list` and pass the id, e.g. `queue pause 3`",
         )
     job = load_job(db_path, job_id)
     if job is None:
         raise UsageError(
             what=f"job {job_id} not found",
             meaning="no job row exists with that id",
-            fix="run `clipforge queue list` to see valid ids",
+            fix="run `psclip queue list` to see valid ids",
         )
     return job
 
@@ -96,7 +96,7 @@ def run(
         raise UsageError(
             what=f"unknown queue action: '{action}'",
             meaning="the queue accepts list, pause, resume, or priority",
-            fix="e.g. `clipforge queue list` or `clipforge queue pause 3`",
+            fix="e.g. `psclip queue list` or `psclip queue pause 3`",
         )
 
     db_path = _open_db()
@@ -114,7 +114,7 @@ def run(
             raise UsageError(
                 what=f"cannot pause job {job_id} in state {state}",
                 meaning="terminal jobs cannot be paused",
-                fix="start a new job, or use `clipforge retry` for failed clips",
+                fix="start a new job, or use `psclip retry` for failed clips",
             )
         if state not in _PAUSABLE_STATES:
             raise UsageError(
@@ -138,7 +138,7 @@ def run(
             raise UsageError(
                 what="missing priority value",
                 meaning="the priority action needs --priority N",
-                fix="e.g. `clipforge queue priority 3 --priority 5`",
+                fix="e.g. `psclip queue priority 3 --priority 5`",
             )
         job = _require_job(db_path, job_id)
         assert job_id is not None
@@ -165,7 +165,7 @@ def run(
             raise UsageError(
                 what=f"cannot resume job {job_id} in state {state}",
                 meaning="only paused or interrupted jobs can be resumed",
-                fix="pause the job first, or use `clipforge retry` for failed clips",
+                fix="pause the job first, or use `psclip retry` for failed clips",
             )
         _resume_job(console, db_path, job_id, job)
 
@@ -218,7 +218,7 @@ def _resume_job(
         raise UsageError(
             what="input file changed since the job was created",
             meaning="the stored fingerprint does not match the current input file",
-            fix="re-run `clipforge split` on the current input, or start a new job",
+            fix="re-run `psclip split` on the current input, or start a new job",
         )
 
     probe_data = normalize(run_ffprobe(input_path), input_path)
