@@ -74,7 +74,7 @@ CLIP_IN_FLIGHT_STATES: frozenset[ClipState] = frozenset(
     {ClipState.ENCODING, ClipState.VERIFYING, ClipState.RETRYING}
 )
 
-# No resume or retry can move a job out of these states
+# Resume stops at these states. Explicit retry may reopen jobs with failed or review clips.
 JOB_TERMINAL_STATES: frozenset[JobState] = frozenset(
     {
         JobState.COMPLETED,
@@ -88,28 +88,34 @@ JOB_TERMINAL_STATES: frozenset[JobState] = frozenset(
 # Allowed clip state transitions: current -> set of allowed next states
 CLIP_TRANSITIONS: dict[ClipState, frozenset[ClipState]] = {
     ClipState.PENDING: frozenset({ClipState.ENCODING, ClipState.SKIPPED, ClipState.CANCELLED}),
-    ClipState.ENCODING: frozenset({
-        ClipState.VERIFYING,
-        ClipState.RETRYING,
-        ClipState.FAILED,
-        ClipState.FAILED_SIZE,
-        ClipState.FAILED_LIMIT,
-        ClipState.CANCELLED,
-    }),
-    ClipState.VERIFYING: frozenset({
-        ClipState.COMPLETED,
-        ClipState.NEEDS_REVIEW,
-        ClipState.RETRYING,
-        ClipState.FAILED,
-        ClipState.CANCELLED,
-    }),
-    ClipState.RETRYING: frozenset({
-        ClipState.ENCODING,
-        ClipState.FAILED,
-        ClipState.FAILED_SIZE,
-        ClipState.FAILED_LIMIT,
-        ClipState.CANCELLED,
-    }),
+    ClipState.ENCODING: frozenset(
+        {
+            ClipState.VERIFYING,
+            ClipState.RETRYING,
+            ClipState.FAILED,
+            ClipState.FAILED_SIZE,
+            ClipState.FAILED_LIMIT,
+            ClipState.CANCELLED,
+        }
+    ),
+    ClipState.VERIFYING: frozenset(
+        {
+            ClipState.COMPLETED,
+            ClipState.NEEDS_REVIEW,
+            ClipState.RETRYING,
+            ClipState.FAILED,
+            ClipState.CANCELLED,
+        }
+    ),
+    ClipState.RETRYING: frozenset(
+        {
+            ClipState.ENCODING,
+            ClipState.FAILED,
+            ClipState.FAILED_SIZE,
+            ClipState.FAILED_LIMIT,
+            ClipState.CANCELLED,
+        }
+    ),
     ClipState.COMPLETED: frozenset(),  # terminal
     ClipState.NEEDS_REVIEW: frozenset(),  # terminal
     ClipState.FAILED: frozenset(),  # terminal
@@ -122,17 +128,24 @@ CLIP_TRANSITIONS: dict[ClipState, frozenset[ClipState]] = {
 # Allowed job state transitions: current -> set of allowed next states
 JOB_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
     JobState.PENDING: frozenset({JobState.ANALYZING, JobState.QUEUED, JobState.CANCELLED}),
-    JobState.ANALYZING: frozenset({
-        JobState.QUEUED, JobState.PROCESSING, JobState.FAILED, JobState.CANCELLED,
-    }),
+    JobState.ANALYZING: frozenset(
+        {
+            JobState.QUEUED,
+            JobState.PROCESSING,
+            JobState.FAILED,
+            JobState.CANCELLED,
+        }
+    ),
     JobState.QUEUED: frozenset({JobState.PROCESSING, JobState.PAUSED, JobState.CANCELLED}),
-    JobState.PROCESSING: frozenset({
-        JobState.COMPLETED,
-        JobState.COMPLETED_WITH_ISSUES,
-        JobState.FAILED,
-        JobState.INTERRUPTED,
-        JobState.PAUSED,
-    }),
+    JobState.PROCESSING: frozenset(
+        {
+            JobState.COMPLETED,
+            JobState.COMPLETED_WITH_ISSUES,
+            JobState.FAILED,
+            JobState.INTERRUPTED,
+            JobState.PAUSED,
+        }
+    ),
     JobState.COMPLETED: frozenset(),  # terminal
     JobState.COMPLETED_WITH_ISSUES: frozenset(),  # terminal
     JobState.PAUSED: frozenset({JobState.PROCESSING, JobState.CANCELLED}),
@@ -142,9 +155,7 @@ JOB_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
 }
 
 
-def validate_clip_transition(
-    current: ClipState, next_state: ClipState
-) -> None:
+def validate_clip_transition(current: ClipState, next_state: ClipState) -> None:
     """Raise ValueError if a clip cannot transition from ``current`` to ``next_state``.
 
     Illegal transitions are a programming error, not a runtime condition —
@@ -152,18 +163,14 @@ def validate_clip_transition(
     """
     allowed = CLIP_TRANSITIONS.get(current, frozenset())
     if next_state not in allowed:
-        raise ValueError(
-            f"illegal clip state transition: {current.value} -> {next_state.value}"
-        )
+        raise ValueError(f"illegal clip state transition: {current.value} -> {next_state.value}")
 
 
 def validate_job_transition(current: JobState, next_state: JobState) -> None:
     """Raise ValueError if a job cannot transition from ``current`` to ``next_state``."""
     allowed = JOB_TRANSITIONS.get(current, frozenset())
     if next_state not in allowed:
-        raise ValueError(
-            f"illegal job state transition: {current.value} -> {next_state.value}"
-        )
+        raise ValueError(f"illegal job state transition: {current.value} -> {next_state.value}")
 
 
 def is_clip_terminal(state: ClipState) -> bool:
