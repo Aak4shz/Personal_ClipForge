@@ -94,12 +94,16 @@ class OutputConfig(_Strict):
     container: Literal["webm"] = "webm"
     video_codec: Literal["libvpx-vp9"] = "libvpx-vp9"
     audio_codec: Literal["libopus"] = "libopus"
-    max_size: int = Field(default=MAX_CLIP_SIZE_BYTES, ge=1)
-    safety_margin_percent: int = Field(default=SAFETY_MARGIN_PERCENT, ge=0)
+    max_size: int = Field(default=MAX_CLIP_SIZE_BYTES, ge=1, le=MAX_CLIP_SIZE_BYTES)
+    safety_margin_percent: int = Field(default=SAFETY_MARGIN_PERCENT, ge=0, lt=100)
     profile: ProfileName = "balanced"
     on_oversize: OversizePolicy = "fail"
     audio_channels: AudioChannelPolicy = "keep"
     hdr: HdrPolicy = "keep"
+
+    @property
+    def target_size_bytes(self) -> int:
+        return (self.max_size * (100 - self.safety_margin_percent) + 99) // 100
 
     @field_validator("max_size", mode="before")
     @classmethod
@@ -360,4 +364,3 @@ def recommend_performance_settings(
         ffmpeg_threads=chosen.threads,
         reason=reason,
     )
-
