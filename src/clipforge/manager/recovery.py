@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from clipforge.core.config import ClipForgeConfig, default_config_path, load_config
-from clipforge.core.constants import TARGET_CLIP_SIZE_BYTES, ClipState, JobState
+from clipforge.core.constants import ClipState, JobState
+from clipforge.core.errors import UsageError
+from clipforge.manager.locks import JobLock
 from clipforge.planner.plan import JobPlan, plan_job
 from clipforge.probe.metadata import ProbeData
 from clipforge.storage.db import connect
@@ -22,6 +24,7 @@ from clipforge.storage.repo import (
     reset_in_flight_clips,
     set_job_state,
 )
+from clipforge.utils.atomic import atomic_publish
 from clipforge.utils.hashing import sha256_file
 
 _CONFIG_SECTIONS = (
@@ -94,13 +97,80 @@ def plan_from_snapshot(
         tail_policy=config.processing.tail_policy,
         min_tail_seconds=config.processing.min_tail_seconds,
         audio_channels_policy=config.output.audio_channels,
-        target_bytes=TARGET_CLIP_SIZE_BYTES,
+        target_bytes=config.output.target_size_bytes,
         source_start_us=start_us,
         source_end_us=end_us,
     )
 
 
+def validate_saved_boundaries(
+    plan: JobPlan, clips: list[dict[str, object]], *, total: object = None
+) -> None:
+    """Refuse recovery if the new plan changes saved clip timing or count."""
+    if type(total) is int and total > 0 and total != plan.clip_count:
+        raise UsageError(
+            what=f"saved clip count {total} differs from the recovery plan ({plan.clip_count})",
+            fix="keep this output folder and start a new split in a separate folder",
+        )
+    for clip in clips:
+        index = cast(int, clip["index"])
+        if 1 <= index <= plan.clip_count:
+            boundary = plan.boundaries[index - 1]
+            if (clip["start_us"], clip["duration_us"]) == (boundary.start_us, boundary.duration_us):
+                continue
+        raise UsageError(
+            what=f"saved timing differs from the recovery plan for clip {index}",
+            meaning="the recovered job would assign a different time range to this clip",
+            fix="keep this output folder and start a new split in a separate folder",
+        )
+
+
+def recover_publications(output_dir: Path, clips: list[dict[str, object]]) -> None:
+    """Finish publishing a verified clip whose terminal state already committed."""
+    tmp_dir = output_dir / ".clipforge_tmp"
+    if tmp_dir.is_symlink():
+        raise UsageError(
+            what=f"linked work directory: {tmp_dir}",
+            meaning="the work directory must stay inside the output folder",
+            fix="restore the original work directory before resuming",
+        )
+    for clip in clips:
+        path = clip["output_path"]
+        if not isinstance(path, str) or clip["state"] not in {
+            ClipState.COMPLETED.value,
+            ClipState.NEEDS_REVIEW.value,
+        }:
+            continue
+        final = output_dir / Path(path).name
+        staged = tmp_dir / f"{final.name}.ready"
+        if staged.is_symlink():
+            raise UsageError(
+                what=f"linked staged file: {staged}",
+                meaning="a verified clip cannot be published from a symbolic link",
+                fix="restore the original work directory before resuming",
+            )
+        if staged.is_file():
+            expected_hash = clip.get("sha256")
+            if (
+                not expected_hash
+                or staged.stat().st_size != clip["size_bytes"]
+                or sha256_file(staged) != expected_hash
+            ):
+                raise UsageError(
+                    what=f"staged clip integrity check failed: {staged}",
+                    fix="restore the verified staged clip before resuming",
+                )
+            atomic_publish(staged, final)
+
+
 def prepare_resume(
+    db_path: Path, input_path: Path, output_dir: Path
+) -> tuple[int, list[dict[str, object]]]:
+    with JobLock(output_dir, reentrant=True):
+        return _prepare_resume_locked(db_path, input_path, output_dir.resolve())
+
+
+def _prepare_resume_locked(
     db_path: Path, input_path: Path, output_dir: Path
 ) -> tuple[int, list[dict[str, object]]]:
     """Prepare an interrupted job for resume.
@@ -116,10 +186,12 @@ def prepare_resume(
     found = job_exists(db_path, input_path, output_dir)
     if found is None:
         raise FileNotFoundError(f"no job for {input_path} -> {output_dir}")
-    job_id, _state = found
+    job_id, state = found
+    recover_publications(output_dir, load_job_clips(db_path, job_id))
 
     # Re-open the job as PROCESSING so a second run can continue
-    set_job_state(db_path, job_id, JobState.PROCESSING)
+    if not set_job_state(db_path, job_id, JobState.PROCESSING, expected=state):
+        raise UsageError(what=f"job {job_id} changed state before resume")
 
     # Reset clips left in-flight by a crash (ENCODING / VERIFYING / RETRYING)
     reset_in_flight_clips(db_path, job_id)
@@ -129,9 +201,9 @@ def prepare_resume(
 
     # Any COMPLETED clip whose output file disappeared goes back to PENDING
     for c in clips:
-        if c["state"] == ClipState.COMPLETED.value and c["output_path"]:
-            p = Path(cast(str, c["output_path"]))
-            if not (p.is_file() and p.stat().st_size == c["size_bytes"]):
+        if c["state"] in (ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value):
+            p = output_dir / Path(str(c["output_path"])).name
+            if not (not p.is_symlink() and p.is_file() and p.stat().st_size == c["size_bytes"]):
                 with connect(db_path) as conn:
                     conn.execute(
                         'UPDATE clips SET state = ? WHERE job_id = ? AND "index" = ?',
