@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,12 +20,11 @@ from typing import cast
 from clipforge.core.config import ClipForgeConfig
 from clipforge.core.constants import (
     MAX_FAULT_RETRIES,
-    TARGET_CLIP_SIZE_BYTES,
     ClipState,
     ExitCode,
     JobState,
 )
-from clipforge.core.errors import FatalJobError
+from clipforge.core.errors import FatalJobError, UsageError
 from clipforge.encoding.builder import build_clip_command
 from clipforge.encoding.profiles import calculate_lag_in_frames
 from clipforge.encoding.progress import ProgressFrame
@@ -32,6 +32,7 @@ from clipforge.encoding.runner import detect_vaapi_device, run_encode
 from clipforge.encoding.verify import verify_clip
 from clipforge.manager.classifier import FaultClass, classify
 from clipforge.manager.locks import JobLock
+from clipforge.manager.recovery import recover_publications, validate_saved_boundaries
 from clipforge.monitoring.counters import assert_counter_invariant
 from clipforge.monitoring.logs import bound_stderr_tail, configure_job_logger
 from clipforge.monitoring.sampler import (
@@ -42,8 +43,8 @@ from clipforge.monitoring.sampler import (
     wait_for_thermal_cooldown,
 )
 from clipforge.optimizer.budget import (
+    budget_audio_bitrate_bps,
     calculate_budget,
-    default_audio_bitrate_bps,
 )
 from clipforge.optimizer.ladder import (
     DegradationState,
@@ -64,11 +65,12 @@ from clipforge.optimizer.size_loop import (
 from clipforge.planner.plan import JobPlan
 from clipforge.probe.metadata import ProbeData
 from clipforge.reporting.report import build_job_report, write_report
-from clipforge.storage.manifest import write_manifest
+from clipforge.storage.manifest import manifest_clips, read_manifest, write_manifest
 from clipforge.storage.repo import (
     append_attempt,
     create_job,
     insert_clip,
+    jobs_at_output,
     load_job,
     load_job_clips,
     log_event,
@@ -80,7 +82,6 @@ from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish
 from clipforge.utils.hashing import fingerprint, sha256_file
 from clipforge.utils.paths import (
-    ensure_contained_path,
     ensure_private_dir,
     ensure_private_file,
     validate_output_dir,
@@ -178,11 +179,16 @@ def run_job(
         JobResult summarizing the outcome of all clips.
     """
     validate_output_dir(plan.input_path, output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = output_dir.resolve()
     tmp_dir = output_dir / ".clipforge_tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    with JobLock(output_dir):
+    with JobLock(output_dir, reentrant=True):
+        if tmp_dir.is_symlink() or (tmp_dir.exists() and not tmp_dir.is_dir()):
+            raise UsageError(
+                what=f"invalid work directory: {tmp_dir}",
+                meaning="the internal work directory must be a real directory",
+                fix="choose a different output folder",
+            )
         return _run_job_locked(
             plan=plan,
             probe=probe,
@@ -214,9 +220,6 @@ def _run_job_locked(
     if db_path is None:
         db_path = config.paths.database
 
-    # Pre-flight disk guard (Phase 9): refuse jobs that cannot fit on disk.
-    assert_disk_fit(output_dir, plan.clip_count, config.output.max_size)
-
     job_started_at = time.monotonic()
     processing_snapshot = config.processing.model_dump()
     processing_snapshot["clip_duration_seconds"] = plan.clip_duration_us / 1_000_000.0
@@ -243,18 +246,45 @@ def _run_job_locked(
         _schema_conn.close()
     ensure_private_file(db_path)
 
-    # Create or load the job row (RULE-27: config snapshot per job)
+    owners = jobs_at_output(db_path, output_dir)
+    if job_id is None:
+        reserved = ("manifest.json", "report.json", ".clipforge_tmp")
+        occupied = any(
+            (output_dir / name).exists() or (output_dir / name).is_symlink() for name in reserved
+        )
+        if owners or occupied or any(output_dir.glob("clip_*.webm")):
+            raise UsageError(
+                what=f"output folder already contains a job: {output_dir}",
+                meaning="ClipForge output belongs to one job",
+                fix="resume the existing job or choose a different output folder",
+            )
+        existing: list[dict[str, object]] = []
+    else:
+        if len(owners) != 1 or owners[0][:2] != (job_id, plan.input_path.resolve()):
+            raise UsageError(
+                what=f"job {job_id} does not exclusively own {output_dir}",
+                fix="verify the output in a separate folder before continuing",
+            )
+        existing = load_job_clips(db_path, job_id)
+        saved_job = load_job(db_path, job_id)
+        validate_saved_boundaries(plan, existing, total=saved_job and saved_job["total_clips"])
+        recover_publications(output_dir, existing)
+        if saved_job is not None and isinstance(saved_job["config_snapshot"], dict):
+            config_snapshot = saved_job["config_snapshot"]
+
+    terminal_states = _terminal_clip_states()
+    remaining = plan.clip_count - sum(c["state"] in terminal_states for c in existing)
+    if remaining:
+        assert_disk_fit(output_dir, remaining, config.output.max_size)
     if job_id is None:
         job_id = create_job(
             db_path, plan.input_path, output_dir, cast(dict[str, object], config_snapshot)
         )
-        set_job_state(db_path, job_id, JobState.PROCESSING)
-    else:
-        # Resume path: verify the job exists and re-open it for processing.
-        existing_job = load_job(db_path, job_id)
-        if existing_job is None:
-            raise ValueError(f"job {job_id} not found in database")
-        set_job_state(db_path, job_id, JobState.PROCESSING)
+    # Don't erase a cooperative pause requested during preparation.
+    current = load_job(db_path, job_id)
+    if current is not None and current["state"] != JobState.PAUSED.value:
+        set_job_state(db_path, job_id, JobState.PROCESSING, expected=str(current["state"]))
+    tmp_dir.mkdir(mode=0o700, exist_ok=True)
 
     logger, close_logger = configure_job_logger(config.paths.logs, job_id)
     logger.info(
@@ -272,54 +302,96 @@ def _run_job_locked(
         f"started {plan.clip_count} clips into {output_dir}",
     )
 
-    clip_results: list[ClipResult] = []
-    clip_hashes: dict[int, str] = {}
+    clip_results = [
+        ClipResult(
+            index=cast(int, row["index"]),
+            start_us=cast(int, row["start_us"]),
+            duration_us=cast(int, row["duration_us"]),
+            state=ClipState(row["state"]),
+            output_path=(
+                output_dir / Path(cast(str, row["output_path"])).name
+                if row["output_path"]
+                else None
+            ),
+            size_bytes=cast(int, row["size_bytes"]),
+            size_attempts=cast(int, row["size_attempts"]),
+            fault_retries=cast(int, row["fault_retries"]),
+            total_encodes=cast(int, row["total_encodes"]),
+            two_pass=bool(row["two_pass"]),
+            crf=cast(int, row["crf"]),
+            error_message=cast(str | None, row["error_message"]),
+            degradation=tuple(cast(list[str], row["degradation"])),
+            quality_metric=cast(str | None, row["quality_metric"]),
+            quality_score=cast(float | None, row["quality_score"]),
+            quality_threshold=cast(float | None, row["quality_threshold"]),
+        )
+        for row in existing
+        if row["state"] in terminal_states
+    ]
+    finished = {c.index for c in clip_results}
+    existing_by_index = {row["index"] for row in existing}
+    counts = Counter(c.state for c in clip_results)
+    failure_states = (ClipState.FAILED, ClipState.FAILED_SIZE, ClipState.FAILED_LIMIT)
     padding = max(4, len(str(plan.clip_count)))
     job_state = JobState.PROCESSING
     part_path: Path | None = None
     interrupted_count = 0
 
-    def _clip_manifest_records() -> list[dict[str, object]]:
-        records: list[dict[str, object]] = []
-        for c in clip_results:
-            sha: str | None = clip_hashes.get(c.index)
-            if sha is None and c.output_path is not None and c.output_path.is_file():
-                sha = sha256_file(c.output_path)
-                clip_hashes[c.index] = sha
-            records.append(
-                {
-                    "index": c.index,
-                    "start_us": c.start_us,
-                    "duration_us": c.duration_us,
-                    "state": c.state.value,
-                    "size_bytes": c.size_bytes,
-                    "path": str(c.output_path) if c.output_path else None,
-                    "sha256": sha,
-                    "crf": c.crf,
-                    "two_pass": c.two_pass,
-                    "size_attempts": c.size_attempts,
-                    "fault_retries": c.fault_retries,
-                    "total_encodes": c.total_encodes,
-                    "error": c.error_message,
-                    "degradation": list(c.degradation),
-                    "quality_metric": c.quality_metric,
-                    "quality_score": c.quality_score,
-                    "quality_threshold": c.quality_threshold,
-                }
-            )
-        return records
+    def _manifest_record(c: ClipResult, digest: object) -> dict[str, object]:
+        path = c.output_path
+        return {
+            "index": c.index,
+            "start_us": c.start_us,
+            "duration_us": c.duration_us,
+            "state": c.state.value,
+            "size_bytes": c.size_bytes,
+            "path": str(path) if path else None,
+            "sha256": digest,
+            "crf": c.crf,
+            "two_pass": c.two_pass,
+            "size_attempts": c.size_attempts,
+            "fault_retries": c.fault_retries,
+            "total_encodes": c.total_encodes,
+            "error": c.error_message,
+            "degradation": list(c.degradation),
+            "quality_metric": c.quality_metric,
+            "quality_score": "inf" if c.quality_score == float("inf") else c.quality_score,
+            "quality_threshold": c.quality_threshold,
+        }
+
+    old_manifest = read_manifest(output_dir)
+    old_records: dict[int, dict[str, object]] = {}
+    if old_manifest is not None and old_manifest.get("job_id") == job_id:
+        with contextlib.suppress(ValueError):
+            old_records = manifest_clips(old_manifest)
+    saved_hashes = {row["index"]: row.get("sha256") for row in existing}
+    records = [
+        _manifest_record(
+            c,
+            saved_hashes.get(c.index)
+            or old_records.get(c.index, {}).get("sha256")
+            or (
+                sha256_file(c.output_path)
+                if c.output_path and c.output_path.is_file() and not c.output_path.is_symlink()
+                else None
+            ),
+        )
+        for c in clip_results
+    ]
+    set_job_counts(
+        db_path,
+        job_id,
+        plan.clip_count,
+        counts[ClipState.COMPLETED],
+        sum(counts[s] for s in failure_states),
+        counts[ClipState.NEEDS_REVIEW],
+    )
 
     # Hardware acceleration (FR-ENC-08): off by default; probe VAAPI only when requested.
     vaapi_device: Path | None = (
         detect_vaapi_device() if config.performance.hw_accel in ("auto", "vaapi") else None
     )
     vaapi_failed_fallback = False
-
-    # Load existing clips for resume: skip terminal-state clips (RULE-66).
-    existing_by_index: dict[int, dict[str, object]] = {}
-    existing = load_job_clips(db_path, job_id)
-    existing_by_index = {cast(int, c["index"]): c for c in existing}
-    terminal_states = _terminal_clip_states()
 
     def _on_interrupt() -> None:
         nonlocal interrupted_count
@@ -342,53 +414,8 @@ def _run_job_locked(
             if on_clip_start:
                 on_clip_start(clip_idx, plan.clip_count)
 
-            # Resume: skip clips already in a terminal state (RULE-66:
-            # completed clips are untouchable; FAILED stays for Phase 11).
-            if clip_idx in existing_by_index:
-                prior = existing_by_index[clip_idx]
-                prior_state = prior["state"]
-                if prior_state in terminal_states:
-                    clip_results.append(
-                        ClipResult(
-                            index=clip_idx,
-                            start_us=boundary.start_us,
-                            duration_us=boundary.duration_us,
-                            state=ClipState(prior_state),
-                            output_path=(
-                                Path(cast(str, prior["output_path"]))
-                                if prior["output_path"] is not None
-                                else None
-                            ),
-                            size_bytes=cast(int, prior["size_bytes"]),
-                            size_attempts=cast(int, prior["size_attempts"]),
-                            fault_retries=cast(int, prior["fault_retries"]),
-                            total_encodes=cast(int, prior["total_encodes"]),
-                            two_pass=bool(cast(int, prior["two_pass"])),
-                            crf=cast(int, prior["crf"]),
-                            error_message=(
-                                cast(str, prior["error_message"])
-                                if prior["error_message"] is not None
-                                else None
-                            ),
-                            degradation=tuple(cast(list[str], prior["degradation"])),
-                            quality_metric=(
-                                cast(str, prior["quality_metric"])
-                                if prior["quality_metric"] is not None
-                                else None
-                            ),
-                            quality_score=(
-                                cast(float, prior["quality_score"])
-                                if prior["quality_score"] is not None
-                                else None
-                            ),
-                            quality_threshold=(
-                                cast(float, prior["quality_threshold"])
-                                if prior["quality_threshold"] is not None
-                                else None
-                            ),
-                        )
-                    )
-                    continue
+            if clip_idx in finished:
+                continue
 
             # Runtime disk guard before each encode (Phase 9 / Phase 13): pause
             # the job cleanly with completed clips intact and raise FatalJobError.
@@ -406,15 +433,18 @@ def _run_job_locked(
                 )
 
             clip_filename = f"clip_{clip_idx:0{padding}d}.webm"
-            part_path = ensure_contained_path(tmp_dir, tmp_dir / f"{clip_filename}.part")
-            final_path = ensure_contained_path(output_dir, output_dir / clip_filename)
+            part_path = tmp_dir / f"{clip_filename}.part"
+            final_path = output_dir / clip_filename
+            ready_path = tmp_dir / f"{clip_filename}.ready"
+            part_path.unlink(missing_ok=True)
+            ready_path.unlink(missing_ok=True)
+            _clean_passlogs(tmp_dir, clip_filename)
             passlog_prefix = tmp_dir / f"{clip_filename}_passlog"
 
             # Insert clip row as PENDING (DB commit before any filesystem work).
             # On resume the row may already exist (left PENDING by recovery);
             # only insert when it is truly new.
-            existing_clip = existing_by_index.get(clip_idx)
-            if existing_clip is None:
+            if clip_idx not in existing_by_index:
                 insert_clip(db_path, job_id, clip_idx, boundary.start_us, boundary.duration_us)
 
             # Calculate initial budget and starting CRF (FR-OPT-02, 03, 05)
@@ -425,7 +455,11 @@ def _run_job_locked(
             )
             if config.output.audio_channels == "stereo" and audio_ch > 2:
                 audio_ch = 2
-            audio_bps = default_audio_bitrate_bps(audio_ch) if probe.has_audio else 0
+            audio_bps = budget_audio_bitrate_bps(
+                audio_ch if probe.has_audio else 0,
+                boundary.duration_us,
+                config.output.target_size_bytes,
+            )
 
             v = probe.primary_video
             source_w = v.display_width if (v and v.display_width) else (v.width if v else 1920)
@@ -436,7 +470,7 @@ def _run_job_locked(
             budget = calculate_budget(
                 duration_us=boundary.duration_us,
                 audio_bps=audio_bps,
-                target_bytes=TARGET_CLIP_SIZE_BYTES,
+                target_bytes=config.output.target_size_bytes,
                 height=source_h,
                 feasibility_class=feasibility_verdict,
                 crf_start=config.optimizer.crf_start,
@@ -762,7 +796,7 @@ def _run_job_locked(
                         config.optimizer.max_total_encodes,
                     ):
                         current_video_bps = recalculate_bitrate(
-                            current_video_bps, actual_size, TARGET_CLIP_SIZE_BYTES
+                            current_video_bps, actual_size, config.output.target_size_bytes
                         )
                         part_path.unlink(missing_ok=True)
                         continue
@@ -791,7 +825,7 @@ def _run_job_locked(
                         new_budget = calculate_budget(
                             duration_us=boundary.duration_us,
                             audio_bps=audio_bps,
-                            target_bytes=TARGET_CLIP_SIZE_BYTES,
+                            target_bytes=config.output.target_size_bytes,
                             height=new_h,
                             feasibility_class=feasibility_verdict,
                             crf_start=config.optimizer.crf_start,
@@ -844,7 +878,6 @@ def _run_job_locked(
                         # Survived retries -> marks NEEDS_REVIEW per FR-SPL-08
                         clip_state = ClipState.NEEDS_REVIEW
                         error_msg = f"timing mismatch survived retries: {'; '.join(tier0.errors)}"
-                        atomic_publish(part_path, final_path)
                         final_size = actual_size
                         break
 
@@ -881,7 +914,7 @@ def _run_job_locked(
                     # Under-use check (FR-OPT-11)
                     if check_underuse(
                         actual_size_bytes=actual_size,
-                        target_size_bytes=TARGET_CLIP_SIZE_BYTES,
+                        target_size_bytes=config.output.target_size_bytes,
                         quality_passed=False,
                         underuse_attempts=underuse_attempts,
                     ):
@@ -899,12 +932,10 @@ def _run_job_locked(
                         )
                     else:
                         error_msg = q_verdict.error or "quality gate failed"
-                    atomic_publish(part_path, final_path)
                     final_size = actual_size
                     break
 
                 # Atomic publish for fully passing clip (RULE-08, fsync + os.replace)
-                atomic_publish(part_path, final_path)
                 clip_state = ClipState.COMPLETED
                 final_size = actual_size
                 break
@@ -912,12 +943,16 @@ def _run_job_locked(
             # DB commit before filesystem mutation: record clip outcome (RULE-22)
             is_pub = clip_state in (ClipState.COMPLETED, ClipState.NEEDS_REVIEW)
             pub_path = final_path if is_pub else None
+            digest = sha256_file(part_path) if is_pub else None
+            if is_pub:
+                atomic_publish(part_path, ready_path)
             update_clip_state(
                 db_path,
                 job_id,
                 clip_idx,
                 clip_state,
                 output_path=pub_path,
+                sha256=digest,
                 size_bytes=final_size,
                 size_attempts=size_attempts,
                 fault_retries=fault_retries,
@@ -930,6 +965,9 @@ def _run_job_locked(
                 quality_score=q_verdict.score if q_verdict else None,
                 quality_threshold=q_verdict.threshold if q_verdict else None,
             )
+
+            if is_pub:
+                atomic_publish(ready_path, final_path)
 
             result = ClipResult(
                 index=clip_idx,
@@ -951,21 +989,13 @@ def _run_job_locked(
             )
             clip_results.append(result)
 
-            # Job counters + manifest after every clip (RULE-08 style atomicity)
-            completed_n = sum(1 for c in clip_results if c.state == ClipState.COMPLETED)
-            failed_n = sum(
-                1
-                for c in clip_results
-                if c.state in (ClipState.FAILED, ClipState.FAILED_SIZE, ClipState.FAILED_LIMIT)
-            )
-            review_n = sum(1 for c in clip_results if c.state == ClipState.NEEDS_REVIEW)
-            pending_n = plan.clip_count - completed_n - failed_n - review_n
-            if pending_n < 0:
-                raise RuntimeError(
-                    "counter invariant violated: "
-                    f"completed={completed_n} failed={failed_n} review={review_n} "
-                    f"exceeds total={plan.clip_count}"
-                )
+            # Keep a portable checkpoint after every clip (FR-LOG-03).
+            records.append(_manifest_record(result, digest))
+            counts[result.state] += 1
+            completed_n = counts[ClipState.COMPLETED]
+            failed_n = sum(counts[s] for s in failure_states)
+            review_n = counts[ClipState.NEEDS_REVIEW]
+            pending_n = plan.clip_count - len(clip_results)
             assert_counter_invariant(plan.clip_count, completed_n, 0, pending_n, failed_n, review_n)
             set_job_counts(db_path, job_id, plan.clip_count, completed_n, failed_n, review_n)
             logger.info(
@@ -981,8 +1011,9 @@ def _run_job_locked(
             write_manifest(
                 output_dir,
                 job_id,
-                _clip_manifest_records(),
-                input_path=str(plan.input_path),
+                records,
+                input_path=str(plan.input_path.resolve()),
+                config_snapshot=cast(dict[str, object], config_snapshot),
                 state=job_state.value,
                 total_clips=plan.clip_count,
                 completed_clips=completed_n,
@@ -1020,13 +1051,9 @@ def _run_job_locked(
     except OSError:
         pass
 
-    completed = sum(1 for c in clip_results if c.state == ClipState.COMPLETED)
-    failed = sum(
-        1
-        for c in clip_results
-        if c.state in (ClipState.FAILED, ClipState.FAILED_SIZE, ClipState.FAILED_LIMIT)
-    )
-    review = sum(1 for c in clip_results if c.state == ClipState.NEEDS_REVIEW)
+    completed = counts[ClipState.COMPLETED]
+    failed = sum(counts[s] for s in failure_states)
+    review = counts[ClipState.NEEDS_REVIEW]
 
     if job_state not in (JobState.INTERRUPTED, JobState.PAUSED):
         if failed > 0 or review > 0:
@@ -1049,12 +1076,14 @@ def _run_job_locked(
         f"state={job_state.value} completed={completed} failed={failed} review={review}",
     )
 
-    final_records = _clip_manifest_records()
+    clip_results.sort(key=lambda result: result.index)
+    final_records = sorted(records, key=lambda record: cast(int, record["index"]))
     write_manifest(
         output_dir,
         job_id,
         final_records,
-        input_path=str(plan.input_path),
+        input_path=str(plan.input_path.resolve()),
+        config_snapshot=cast(dict[str, object], config_snapshot),
         state=job_state.value,
         total_clips=plan.clip_count,
         completed_clips=completed,
