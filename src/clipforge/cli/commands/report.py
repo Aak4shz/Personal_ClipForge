@@ -68,7 +68,7 @@ def _load_or_build_report(
         raise UsageError(
             what="no job found for report",
             meaning="pass an input path, --output folder with report.json, or --job-id",
-            fix="run `clipforge status` to see recorded job ids",
+            fix="run `psclip status` to see recorded job ids",
         )
 
     out_dir = Path(cast(str, job["output_dir"]))
