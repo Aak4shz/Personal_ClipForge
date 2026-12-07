@@ -16,6 +16,7 @@ from typing import Protocol
 
 from clipforge.core.config import QualityConfig
 from clipforge.encoding.verify import ClipVerification, verify_clip
+from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
 from clipforge.utils.timeutil import format_microseconds
 
 # Tier 0 aliases (FR-OPT-08)
@@ -31,7 +32,10 @@ class Runner(Protocol):
 
 def default_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Run FFmpeg subprocess with argument list and no shell (RULE-05)."""
-    return subprocess.run(argv, capture_output=True, text=True, check=False, shell=False)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, check=False, timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("quality check timed out after 300 seconds") from exc
 
 
 def _defend_path(path: Path) -> str:
@@ -59,7 +63,7 @@ def is_libvmaf_available(runner: Runner = default_runner) -> bool:
     """Return True if installed FFmpeg has the libvmaf filter available."""
     try:
         completed = runner(["ffmpeg", "-hide_banner", "-filters"])
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     if completed.returncode != 0:
         return False
@@ -67,7 +71,7 @@ def is_libvmaf_available(runner: Runner = default_runner) -> bool:
 
 
 _SSIM_ALL_RE = re.compile(r"SSIM\s+.*All:\s*([0-9.]+)", re.IGNORECASE)
-_PSNR_AVG_RE = re.compile(r"PSNR\s+.*average:\s*([0-9.]+)", re.IGNORECASE)
+_PSNR_AVG_RE = re.compile(r"PSNR\s+.*average:\s*(inf|[0-9.]+)", re.IGNORECASE)
 _VMAF_SCORE_RE = re.compile(r"VMAF\s+score:\s*([0-9.]+)", re.IGNORECASE)
 
 
@@ -138,8 +142,10 @@ def measure_quality(
         start_str,
         "-t",
         duration_str,
+        *LOCAL_MEDIA_OPTIONS,
         "-i",
         _defend_path(source_path),
+        *LOCAL_MEDIA_OPTIONS,
         "-i",
         _defend_path(clip_path),
         "-filter_complex",
@@ -236,7 +242,7 @@ def check_quality_gate(
             target_height=target_height,
             runner=runner,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         return QualityVerdict(
             passed=False,
             metric=metric,
