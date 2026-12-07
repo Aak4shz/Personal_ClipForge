@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 
 
@@ -23,8 +25,7 @@ def atomic_publish(src_path: Path, dst_path: Path) -> None:
     dst_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 1. Flush and fsync file data to disk
-    with open(src_path, "r+b") as f:
-        f.flush()
+    with open(src_path, "rb", opener=_no_follow) as f:
         os.fsync(f.fileno())
 
     # 2. Atomic rename on the same filesystem
@@ -40,3 +41,21 @@ def atomic_publish(src_path: Path, dst_path: Path) -> None:
                 os.close(dir_fd)
         except OSError:
             pass
+
+
+def _no_follow(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
+def atomic_write_json(path: Path, payload: dict[str, object]) -> None:
+    """Write JSON through a uniquely created file next to its destination."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.tmp-", delete=False
+    ) as f:
+        temp = Path(f.name)
+        try:
+            json.dump(payload, f, indent=2, sort_keys=True, allow_nan=False)
+            f.close()
+            atomic_publish(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
