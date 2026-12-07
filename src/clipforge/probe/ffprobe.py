@@ -14,6 +14,15 @@ from typing import Any
 
 from clipforge.core.errors import DependencyError, UsageError
 
+LOCAL_MEDIA_OPTIONS = (
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,asf,"
+    "ogg,flac,wav,mp3,aac,mxf,hevc,h264,ivf,nut",
+)
+PROBE_TIMEOUT_SECONDS = 60
+
 
 @dataclass(frozen=True)
 class FFprobeResult:
@@ -49,8 +58,9 @@ def _ffprobe_argv(input_path: Path) -> list[str]:
         "-show_streams",
         "-of",
         "json",
+        *LOCAL_MEDIA_OPTIONS,
         "--",
-        str(input_path),
+        str(input_path.absolute()),
     ]
 
 
@@ -74,8 +84,13 @@ def run_ffprobe(input_path: Path) -> FFprobeResult:
             capture_output=True,
             text=True,
             check=False,
+            timeout=PROBE_TIMEOUT_SECONDS,
             shell=False,  # RULE-05
         )
+    except subprocess.TimeoutExpired as exc:
+        raise FFprobeError(
+            input_path, f"ffprobe timed out after {PROBE_TIMEOUT_SECONDS} seconds"
+        ) from exc
     except FileNotFoundError as exc:
         raise DependencyError(
             what="ffprobe not found on PATH",
@@ -103,6 +118,8 @@ def run_ffprobe(input_path: Path) -> FFprobeResult:
             fix="the file may be corrupted or not a supported media format",
         ) from exc
 
+    if not isinstance(data, dict):
+        raise FFprobeError(input_path, "ffprobe JSON must contain an object")
     format_section = data.get("format", {})
     streams = data.get("streams", [])
 
