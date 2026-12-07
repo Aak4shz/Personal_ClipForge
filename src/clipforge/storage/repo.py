@@ -11,8 +11,10 @@ import json
 import time
 from collections.abc import Collection
 from pathlib import Path
+from typing import cast
 
 from clipforge.core.constants import ClipState, JobState
+from clipforge.core.errors import UsageError
 from clipforge.monitoring.logs import bound_stderr_tail
 from clipforge.storage.db import connect
 
@@ -37,8 +39,8 @@ def create_job(
             VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
             """,
             (
-                str(input_path),
-                str(output_dir),
+                str(input_path.resolve()),
+                str(output_dir.resolve()),
                 JobState.PENDING.value,
                 0,
                 json.dumps(config_snapshot, sort_keys=True),
@@ -126,12 +128,35 @@ def set_job_priority(db_path: Path, job_id: int, priority: int) -> None:
         )
 
 
-def set_job_state(db_path: Path, job_id: int, state: JobState) -> None:
-    """Update a job's state and bump updated_at."""
+def set_job_state(
+    db_path: Path,
+    job_id: int,
+    state: JobState,
+    *,
+    expected: str | None = None,
+) -> bool:
+    """Update the state, optionally only if it still matches an earlier read."""
+    sql = "UPDATE jobs SET state = ?, updated_at = ? WHERE id = ?"
+    params: tuple[object, ...] = (state.value, _now(), job_id)
+    if expected is not None:
+        sql += " AND state = ?"
+        params += (expected,)
     with connect(db_path) as conn:
-        conn.execute(
-            "UPDATE jobs SET state = ?, updated_at = ? WHERE id = ?",
-            (state.value, _now(), job_id),
+        return conn.execute(sql, params).rowcount == 1
+
+
+def requeue_clips(db_path: Path, job_id: int, expected_state: str, indices: list[int]) -> None:
+    """Reopen a job and requeue all selected clips in one transaction."""
+    with connect(db_path) as conn:
+        changed = conn.execute(
+            "UPDATE jobs SET state = ?, updated_at = ? WHERE id = ? AND state = ?",
+            (JobState.PROCESSING.value, _now(), job_id, expected_state),
+        ).rowcount
+        if changed != 1:
+            raise UsageError(what=f"job {job_id} changed state before clips could be requeued")
+        conn.executemany(
+            'UPDATE clips SET state = ? WHERE job_id = ? AND "index" = ?',
+            ((ClipState.PENDING.value, job_id, index) for index in indices),
         )
 
 
@@ -195,9 +220,10 @@ def update_clip_state(
     quality_metric: str | None = None,
     quality_score: float | None = None,
     quality_threshold: float | None = None,
+    sha256: str | None = None,
 ) -> None:
     """Update a clip row with current state and counters (append-only via attempts)."""
-    with connect(db_path) as conn:
+    with connect(db_path, durable=output_path is not None) as conn:
         conn.execute(
             """
             UPDATE clips
@@ -205,7 +231,7 @@ def update_clip_state(
                 size_attempts = ?, fault_retries = ?, total_encodes = ?,
                 two_pass = ?, crf = ?, error_message = ?,
                 degradation = ?, quality_metric = ?, quality_score = ?,
-                quality_threshold = ?
+                quality_threshold = ?, sha256 = ?
             WHERE job_id = ? AND "index" = ?
             """,
             (
@@ -222,6 +248,7 @@ def update_clip_state(
                 quality_metric,
                 quality_score,
                 quality_threshold,
+                sha256,
                 job_id,
                 index,
             ),
@@ -289,7 +316,7 @@ def load_job_clips(db_path: Path, job_id: int) -> list[dict[str, object]]:
             SELECT "index", start_us, duration_us, state, output_path, size_bytes,
                    size_attempts, fault_retries, total_encodes, two_pass, crf,
                    error_message, degradation, quality_metric, quality_score,
-                   quality_threshold
+                   quality_threshold, sha256
             FROM clips WHERE job_id = ?
             ORDER BY "index"
             """,
@@ -313,6 +340,7 @@ def load_job_clips(db_path: Path, job_id: int) -> list[dict[str, object]]:
             "quality_metric": r[13],
             "quality_score": r[14],
             "quality_threshold": r[15],
+            "sha256": r[16],
         }
         for r in rows
     ]
@@ -343,16 +371,30 @@ def reset_in_flight_clips(db_path: Path, job_id: int) -> int:
         return int(cur.rowcount)
 
 
-def job_exists(db_path: Path, input_path: Path, output_dir: Path) -> tuple[int, str] | None:
-    """Return an existing job id for the same input+output, or None."""
+def jobs_at_output(db_path: Path, output_dir: Path) -> list[tuple[int, Path, str]]:
+    """Find all owners, resolving legacy relative and aliased paths at lookup."""
+    output_dir = output_dir.resolve()
     with connect(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT id, state FROM jobs WHERE input_path = ? AND output_dir = ?
-            ORDER BY id DESC LIMIT 1
-            """,
-            (str(input_path), str(output_dir)),
-        ).fetchone()
-    if row is None:
-        return None
-    return int(row[0]), row[1]
+        rows = conn.execute(
+            "SELECT id, input_path, output_dir, state FROM jobs ORDER BY id DESC"
+        ).fetchall()
+    return [
+        (cast(int, job_id), Path(input_path).resolve(), cast(str, state))
+        for job_id, input_path, stored_dir, state in rows
+        if Path(stored_dir).resolve() == output_dir
+    ]
+
+
+def job_exists(db_path: Path, input_path: Path, output_dir: Path) -> tuple[int, str] | None:
+    """Return an existing job id for the same input and output."""
+    input_path = input_path.resolve()
+    owners = jobs_at_output(db_path, output_dir)
+    for job_id, path, state in owners:
+        if path == input_path:
+            if len(owners) != 1:
+                raise UsageError(
+                    what=f"multiple jobs own {output_dir}",
+                    fix="choose a separate output folder for a new split",
+                )
+            return job_id, state
+    return None
