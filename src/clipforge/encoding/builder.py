@@ -11,6 +11,7 @@ from clipforge.encoding.profiles import (
     calculate_tile_columns,
     get_profile,
 )
+from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
 from clipforge.probe.metadata import ProbeData
 from clipforge.utils.timeutil import format_microseconds
 
@@ -114,6 +115,7 @@ def build_encode_command(
             start_time_str,
             "-t",
             duration_str,
+            *LOCAL_MEDIA_OPTIONS,
             "-i",
             _defend_path(input_path),
             "-map",
@@ -189,7 +191,7 @@ def build_encode_command(
 
     # Audio handling for final or single-pass encode
     if has_audio and audio_bps > 0:
-        cmd.extend(["-map", "0:a:0?", "-c:a", "libopus", "-b:a", str(audio_bps)])
+        cmd.extend(["-map", "0:a:0?", "-c:a", "libopus", "-b:a", str(max(500, audio_bps))])
         if audio_channels_policy == "stereo" and audio_channels is not None and audio_channels > 2:
             cmd.extend(["-ac", "2"])
     else:
