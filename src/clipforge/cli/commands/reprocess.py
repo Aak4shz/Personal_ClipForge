@@ -129,7 +129,7 @@ def run(
         raise UsageError(
             what="no clips selected",
             meaning="pass --clip N or --clips A-B to choose which clips to reprocess",
-            fix="e.g. `clipforge reprocess <input> --clip 3` or `--clips 2-5`",
+            fix="e.g. `psclip reprocess <input> --clip 3` or `--clips 2-5`",
         )
     if clip is not None and clips is not None:
         raise UsageError(
@@ -158,7 +158,7 @@ def run(
             raise UsageError(
                 what=f"no job to reprocess for {input_path} -> {out_dir}",
                 meaning="no clipforge job row exists for this input and output folder",
-                fix="run `clipforge split <input> --output <out_dir>` first to create a job",
+                fix="run `psclip split <input> --output <out_dir>` first to create a job",
             )
         job_id, state = found
 
@@ -178,7 +178,7 @@ def run(
             raise UsageError(
                 what="input file changed since the job was created",
                 meaning="the stored fingerprint does not match the current input file",
-                fix="re-run `clipforge split` on the current input, or point "
+                fix="re-run `psclip split` on the current input, or point "
                 "--output at a different folder",
             )
 
@@ -190,7 +190,7 @@ def run(
             raise UsageError(
                 what=f"clip(s) not found in job {job_id}: {missing}",
                 meaning=f"the job only has clips {sorted(by_index)}",
-                fix="check the clip index; run `clipforge status <input>` to list clips",
+                fix="check the clip index; run `psclip status <input>` to list clips",
             )
 
         # RULE-66: completed clips need --force to be reprocessed.
