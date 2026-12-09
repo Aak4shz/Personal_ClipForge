@@ -515,7 +515,7 @@ def run(
             if dup_state in (JobState.INTERRUPTED.value, JobState.PAUSED.value):
                 command = shlex.join(
                     [
-                        "clipforge",
+                        "psclip",
                         "resume",
                         "--output",
                         str(out_dir.resolve()),
@@ -526,7 +526,7 @@ def run(
                 fix = f"run `{command}`, or pass a different --output folder"
             else:
                 fix = (
-                    f"run `clipforge status --job-id {dup_id}`, or pass a different --output folder"
+                    f"run `psclip status --job-id {dup_id}`, or pass a different --output folder"
                 )
             raise UsageError(
                 what=f"existing {dup_state} job {dup_id} for {input_path} -> {out_dir}",
