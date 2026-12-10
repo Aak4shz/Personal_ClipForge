@@ -66,7 +66,7 @@ def run(
             raise UsageError(
                 what=f"job {job_id} not found",
                 meaning="no job row exists with that id",
-                fix="run `clipforge queue list` to see available job ids",
+                fix="run `psclip queue list` to see available job ids",
             )
     elif input_path is not None:
         out_dir = output or Path(f"./{input_path.stem}")
@@ -77,7 +77,7 @@ def run(
                 meaning="no clipforge job row exists for this input and output folder",
                 fix=(
                     "pass --output matching the split directory, "
-                    "or run `clipforge status` with no arguments"
+                    "or run `psclip status` with no arguments"
                 ),
             )
         job = load_job(db_path, found[0])
