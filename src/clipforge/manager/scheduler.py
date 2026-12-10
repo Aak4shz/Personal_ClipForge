@@ -426,7 +426,7 @@ def _run_job_locked(
                         f"have {avail_bytes // (1024 * 1024)} MiB"
                     ),
                     meaning="completed clips are left intact and the job has been paused",
-                    fix="free space on the output volume, then run `clipforge resume`",
+                    fix="free space on the output volume, then run `psclip resume`",
                 )
 
             clip_filename = f"clip_{clip_idx:0{padding}d}.webm"
@@ -751,7 +751,7 @@ def _run_job_locked(
                         raise FatalJobError(
                             what=f"fatal encode error on clip {clip_idx}: {fault.meaning}",
                             meaning="completed clips are intact and the job has been paused",
-                            fix=fault.fix or "fix the system issue, then run `clipforge resume`",
+                            fix=fault.fix or "fix the system issue, then run `psclip resume`",
                         )
                     if not fault.retryable:
                         # Permanent clip error: never retry (RULE-14).
