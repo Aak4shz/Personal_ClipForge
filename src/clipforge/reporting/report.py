@@ -25,14 +25,14 @@ def _recovery_command(
         return None
     args = ["--output", output]
     if state in (JobState.INTERRUPTED, JobState.PAUSED):
-        return shlex.join(["clipforge", "resume", *args, "--", source])
+        return shlex.join(["psclip", "resume", *args, "--", source])
     if failed_clips > 0 or state == JobState.FAILED:
         args += ["--failed"]
     elif review_clips > 0:
         args += ["--needs-review", "--profile", "best"]
     else:
         return None
-    return shlex.join(["clipforge", "retry", *args, "--", source])
+    return shlex.join(["psclip", "retry", *args, "--", source])
 
 
 def build_job_report(
