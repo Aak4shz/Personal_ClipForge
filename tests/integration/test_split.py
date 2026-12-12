@@ -1,4 +1,4 @@
-"""Integration tests for `clipforge split --dry-run` (Phase 3)."""
+"""Integration tests for `psclip split --dry-run` (Phase 3)."""
 
 from __future__ import annotations
 
