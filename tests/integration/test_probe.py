@@ -1,4 +1,4 @@
-"""Integration tests for `clipforge probe` against real ffprobe (FR-PRO-01/02/03)."""
+"""Integration tests for `psclip probe` against real ffprobe (FR-PRO-01/02/03)."""
 
 from __future__ import annotations
 
