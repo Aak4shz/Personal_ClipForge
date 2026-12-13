@@ -242,7 +242,7 @@ def test_report_build_write_read_and_summary(tmp_path: Path) -> None:
     assert report["total_encodes"] == 3
     assert report["degraded_clips"] == 1
     assert report["largest_clip"] == {"index": 1, "size_bytes": 1_500_000, "path": None}
-    assert "clipforge retry" in str(report["recovery_command"])
+    assert "psclip retry" in str(report["recovery_command"])
 
     report_file = write_report(out_dir, report)
     assert report_file.is_file()
@@ -262,7 +262,7 @@ def test_report_build_write_read_and_summary(tmp_path: Path) -> None:
     )
     text = console.export_text()
     assert "next:" in text
-    assert "clipforge retry" in text
+    assert "psclip retry" in text
 
 
 def test_recovery_snapshot_restores_plan_and_config(tmp_path: Path) -> None:
