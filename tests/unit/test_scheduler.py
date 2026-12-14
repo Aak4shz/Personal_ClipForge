@@ -640,3 +640,20 @@ def test_run_job_degradation_ladder_fps(tmp_path: Path) -> None:
     clip_res = result.clip_results[0]
     assert "fps_30.0" in clip_res.degradation
     assert (output_dir / "clip_0001.webm").exists()
+
+
+def test_unsupported_quality_stops_before_encoding_or_output(tmp_path: Path) -> None:
+    from clipforge.core.errors import DependencyError
+
+    plan, probe = _make_dummy_plan(tmp_path)
+    output = tmp_path / "output"
+    database = tmp_path / "jobs.sqlite"
+    with (
+        patch("clipforge.optimizer.quality.supports_nearest_sync", return_value=False),
+        patch("clipforge.manager.scheduler.run_encode") as encode,
+        pytest.raises(DependencyError, match="nearest timestamp"),
+    ):
+        run_job(plan, probe, ClipForgeConfig(), output, db_path=database)
+    encode.assert_not_called()
+    assert not output.exists()
+    assert not database.exists()
