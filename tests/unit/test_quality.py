@@ -311,3 +311,69 @@ def test_check_tier0_gate_timing_and_resolution(tmp_path: Path) -> None:
         )
         assert res_timing_bad.valid is False
         assert res_timing_bad.timing_mismatch is True
+
+
+@pytest.mark.parametrize("metric", ["ssim", "psnr", "vmaf"])
+def test_preflight_rejects_missing_sync(metric: str) -> None:
+    from clipforge.core.errors import DependencyError
+    from clipforge.optimizer.quality import require_quality_support
+
+    def old_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, stdout="old filter help", stderr="")
+
+    with pytest.raises(DependencyError, match="nearest timestamp"):
+        require_quality_support(metric, old_runner)
+
+
+def test_preflight_none_needs_no_ffmpeg() -> None:
+    from clipforge.optimizer.quality import require_quality_support
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("quality disabled must not probe filters")
+
+    require_quality_support("none", runner)
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_nearest_sync_capability(stream: str) -> None:
+    from clipforge.optimizer.quality import supports_nearest_sync
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        assert argv[-1] == "filter=psnr"
+        help_text = " ts_sync_mode <int>\n nearest 1\n"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout=help_text if stream == "stdout" else "",
+            stderr=help_text if stream == "stderr" else "",
+        )
+
+    assert supports_nearest_sync("psnr", runner)
+
+
+def test_vmaf_detection_ignores_description_and_other_filters() -> None:
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=" ... vmafmotion V->V libvmaf motion score\n", stderr=""
+        )
+
+    assert not is_libvmaf_available(runner)
+
+
+def test_vmaf_preflight_uses_available_libvmaf() -> None:
+    from clipforge.optimizer.quality import require_quality_support
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        assert argv[-1] == "-filters"
+        return subprocess.CompletedProcess(argv, 0, stdout=" ... libvmaf VV->V score\n", stderr="")
+
+    require_quality_support("vmaf", runner)
+
+
+def test_sync_probe_failure_is_not_supported() -> None:
+    from clipforge.optimizer.quality import supports_nearest_sync
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise RuntimeError("timed out")
+
+    assert not supports_nearest_sync("ssim", runner)
