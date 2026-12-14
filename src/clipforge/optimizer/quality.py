@@ -130,6 +130,9 @@ def measure_quality(
     duration_str = f"{duration_sec:.6f}"
 
     filter_name = "libvmaf" if metric == "vmaf" else metric
+    # WebM timestamp rounding must not select the preceding reference frame.
+    if metric in ("ssim", "psnr"):
+        filter_name += "=ts_sync_mode=nearest"
     if target_width is not None and target_height is not None:
         filter_spec = f"[0:v]scale={target_width}:{target_height}[ref];[ref][1:v]{filter_name}"
     else:
