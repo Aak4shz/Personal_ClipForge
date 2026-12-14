@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Protocol
 
 from clipforge.core.config import QualityConfig
+from clipforge.core.errors import DependencyError
 from clipforge.encoding.verify import ClipVerification, verify_clip
 from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
 from clipforge.utils.timeutil import format_microseconds
@@ -67,7 +68,33 @@ def is_libvmaf_available(runner: Runner = default_runner) -> bool:
         return False
     if completed.returncode != 0:
         return False
-    return re.search(r"\b(libvmaf|vmaf)\b", completed.stdout) is not None
+    return re.search(r"^\s*\S+\s+libvmaf\s", completed.stdout, re.MULTILINE) is not None
+
+
+def supports_nearest_sync(metric: str, runner: Runner = default_runner) -> bool:
+    """Check the actual filter capability, including vendor backports."""
+    try:
+        result = runner(["ffmpeg", "-hide_banner", "-h", f"filter={metric}"])
+    except (OSError, RuntimeError):
+        return False
+    text = result.stdout + result.stderr
+    return result.returncode == 0 and bool(
+        re.search(r"^\s*ts_sync_mode\s", text, re.MULTILINE)
+        and re.search(r"^\s*nearest\s", text, re.MULTILINE)
+    )
+
+
+def require_quality_support(metric: str, runner: Runner = default_runner) -> None:
+    """Reject unsupported quality checks before encoding any clips."""
+    if metric == "none" or (metric == "vmaf" and is_libvmaf_available(runner)):
+        return
+    effective_metric = "ssim" if metric == "vmaf" else metric
+    if not supports_nearest_sync(effective_metric, runner):
+        raise DependencyError(
+            what=f"FFmpeg {effective_metric} filter lacks nearest timestamp synchronization",
+            meaning="this build cannot reliably compare frames across container timestamps",
+            fix="install an FFmpeg build supporting ts_sync_mode=nearest and run clipforge doctor",
+        )
 
 
 _SSIM_ALL_RE = re.compile(r"SSIM\s+.*All:\s*([0-9.]+)", re.IGNORECASE)
