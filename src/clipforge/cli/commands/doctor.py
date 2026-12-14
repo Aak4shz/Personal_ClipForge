@@ -16,6 +16,7 @@ from rich.console import Console
 from rich.table import Table
 
 from clipforge.core.errors import DependencyError
+from clipforge.optimizer.quality import is_libvmaf_available, supports_nearest_sync
 
 _EncoderProbe = tuple[str, str]
 """A required encoder's report label and the token that identifies it."""
@@ -29,7 +30,12 @@ class Runner(Protocol):
 
 def system_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Run a tool with an argument list and no shell (RULE-05)."""
-    return subprocess.run(argv, capture_output=True, text=True, check=False, shell=False)
+    try:
+        return subprocess.run(
+            argv, capture_output=True, text=True, check=False, shell=False, timeout=30
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("FFmpeg diagnostic timed out after 30 seconds") from exc
 
 
 @dataclass(frozen=True)
@@ -72,7 +78,7 @@ def _tool_stdout(runner: Runner, argv: list[str]) -> str | None:
     """Return stdout when the tool runs and exits 0; None when absent or broken."""
     try:
         completed = runner(argv)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if completed.returncode != 0:
         return None
@@ -117,7 +123,6 @@ def collect(runner: Runner = system_runner) -> list[Component]:
     ffprobe_line = _version_line(runner, "ffprobe")
     ffmpeg_missing = "ffmpeg is missing, so this check could not run"
     encoders = _tool_stdout(runner, ["ffmpeg", "-hide_banner", "-encoders"])
-    filters = _tool_stdout(runner, ["ffmpeg", "-hide_banner", "-filters"])
     hwaccels = _tool_stdout(runner, ["ffmpeg", "-hide_banner", "-hwaccels"])
 
     components = [
@@ -136,10 +141,20 @@ def collect(runner: Runner = system_runner) -> list[Component]:
             detail = f"{token} not listed by `ffmpeg -encoders`"
         components.append(Component(label, present, detail))
 
-    vmaf_present = _has_token(filters, "vmaf")
+    for metric in ("ssim", "psnr"):
+        present = supports_nearest_sync(metric, runner)
+        components.append(
+            Component(
+                f"{metric} nearest timestamp sync",
+                present,
+                "ts_sync_mode=nearest supported" if present else "required filter option missing",
+            )
+        )
+
+    vmaf_present = is_libvmaf_available(runner)
     if vmaf_present:
         vmaf_detail = "listed by `ffmpeg -filters`"
-    elif filters is None:
+    elif ffmpeg_line is None:
         vmaf_detail = ffmpeg_missing
     else:
         vmaf_detail = "not listed by `ffmpeg -filters`"
