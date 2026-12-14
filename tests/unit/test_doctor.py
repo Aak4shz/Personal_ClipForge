@@ -13,7 +13,7 @@ ENCODERS = """\
  T.. libvpx-vp9  libvpx VP9
  T.. libopus     libopus Opus
 """
-FILTERS = " ... vmaf  V->V       Compute the VMAF metric.\n"
+FILTERS = " ... libvmaf  VV->V       Compute the VMAF metric.\n"
 HWACCELS = "Hardware acceleration methods:\n vaapi\n"
 DEMUXERS = """\
 Formats:
@@ -39,6 +39,8 @@ class FakeRunner:
 
     def __init__(self, missing: frozenset[str] = frozenset()) -> None:
         self._canned = {
+            "ffmpeg -hide_banner -h filter=ssim": " ts_sync_mode <int>\n nearest 1\n",
+            "ffmpeg -hide_banner -h filter=psnr": " ts_sync_mode <int>\n nearest 1\n",
             "ffmpeg -version": FFMPEG_VERSION,
             "ffprobe -version": FFPROBE_VERSION,
             "ffmpeg -hide_banner -encoders": ENCODERS,
@@ -98,3 +100,12 @@ def test_container_support_without_ffmpeg_reports_nothing() -> None:
     families, demuxer_count = container_support(FakeRunner(missing=frozenset({"ffmpeg"})))
     assert not any(f.present for f in families)
     assert demuxer_count == 0
+
+
+def test_old_ffmpeg_reports_required_sync_missing() -> None:
+    runner = FakeRunner()
+    runner._canned["ffmpeg -hide_banner -h filter=ssim"] = "old filter help"
+    by_name = {c.name: c for c in collect(runner)}
+    assert not by_name["ssim nearest timestamp sync"].present
+    assert by_name["ssim nearest timestamp sync"].required
+    assert by_name["psnr nearest timestamp sync"].present
