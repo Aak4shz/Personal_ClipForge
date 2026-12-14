@@ -94,7 +94,7 @@ def test_measure_quality_command_and_result(tmp_path: Path) -> None:
     assert len(executed_cmds) == 1
     cmd = executed_cmds[0]
     assert "-filter_complex" in cmd
-    assert cmd[cmd.index("-filter_complex") + 1] == "[0:v][1:v]ssim"
+    assert cmd[cmd.index("-filter_complex") + 1] == "[0:v][1:v]ssim=ts_sync_mode=nearest"
 
     # Downscaled measurement applies reference scaling filtergraph
     score_downscaled = measure_quality(
@@ -109,7 +109,10 @@ def test_measure_quality_command_and_result(tmp_path: Path) -> None:
     )
     assert score_downscaled == pytest.approx(0.961)
     cmd2 = executed_cmds[1]
-    assert cmd2[cmd2.index("-filter_complex") + 1] == "[0:v]scale=1280:720[ref];[ref][1:v]ssim"
+    assert (
+        cmd2[cmd2.index("-filter_complex") + 1]
+        == "[0:v]scale=1280:720[ref];[ref][1:v]ssim=ts_sync_mode=nearest"
+    )
 
 
 def test_measure_quality_subprocess_failure(tmp_path: Path) -> None:
