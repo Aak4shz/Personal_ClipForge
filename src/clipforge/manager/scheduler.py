@@ -53,6 +53,7 @@ from clipforge.optimizer.ladder import (
 from clipforge.optimizer.quality import (
     QualityVerdict,
     check_quality_gate,
+    require_quality_support,
 )
 from clipforge.optimizer.size_loop import (
     adjust_crf_for_underuse,
@@ -178,6 +179,7 @@ def run_job(
     Returns:
         JobResult summarizing the outcome of all clips.
     """
+    require_quality_support(config.quality.metric)
     validate_output_dir(plan.input_path, output_dir)
     output_dir = output_dir.resolve()
     tmp_dir = output_dir / ".clipforge_tmp"
