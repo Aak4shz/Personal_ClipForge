@@ -63,15 +63,20 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | All 15 phases complete. The v1.0.0 candidate with the resume progress fix passed release verification. |
-| Current phase | Release preparation |
-| Next action | Publish the verified `v1.0.0` tag, then update `PKGBUILD` to use the published archive and verify the Arch build. |
-| Pending verification | Package-index dependency installation and an Arch build from the release tag. The current `PKGBUILD` still uses `400c09d`. |
-| Last session | 2026-12-15. Fixed resume progress, ran 313 tests, and verified an offline wheel installation. |
+| Project state | All 15 phases complete. GitHub tag `v1.0.0` points to `892a80d`. |
+| Current phase | v1.0.0 shipped |
+| Arch package | `1.0.0-2` builds from the checksum-verified `v1.0.0` tag archive. |
+| Pending verification | Package-index dependency installation and a system-wide Arch install. |
+| Last session | 2026-12-15. Published the tag and verified the tagged Arch build and extracted CLI. |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-12-15 · v1.0.0 tag and Arch package
+
+what: pushed `v1.0.0` to GitHub and switched `PKGBUILD` to the tagged archive. Incremented `pkgrel` to `2` so the package supersedes the snapshot build.
+evidence: archive commit ID matched `892a80d`; checksum verification, all four packaging tests, and `makepkg` passed with dependencies staged locally. The extracted package included the man page, license, and bash/zsh completions. Its CLI passed `--version`, `doctor`, a 10-second split, and deep verification outside the checkout. The package and logs are under `/tmp/clipforge-arch-v1.0.0.UYSkxT`.
 
 ### 2026-12-15 · v1.0.0 release verification
 
@@ -282,9 +287,9 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | v1.0.0 release verification complete |
+| Phase | v1.0.0 shipped |
 | Files in flight | none |
-| In-flight detail | Verified the resume fix and offline wheel install. GitHub publication and the Arch build remain pending. |
+| In-flight detail | Tag published and Arch package build verified. |
 | Claimed at | — |
 
 ## 6. Decisions log

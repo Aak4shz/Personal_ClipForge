@@ -166,6 +166,6 @@ Reviewed commit `400c09d`. Scope included the CLI, planning, probing, encoding, 
 
 A legacy database that stored relative paths needs the original working directory for those entries. Rebuild requires the original job metadata for legacy manifests that omit the input or timings. If a corrupt database has SQLite WAL sidecar files, rebuild asks the operator to preserve and move the database and its sidecars before creating a replacement.
 
-The Arch recipe currently packages the published `400c09d` snapshot. A tagged release containing the working-tree fixes will need its own source checksum. The package was tested from a temporary extraction without installing onto the host.
+The Arch recipe on `main` now packages the published `v1.0.0` tag with a pinned source checksum. The `1.0.0-2` package passed a smoke test from a temporary extraction with locally staged dependencies.
 
 After the fixes, all 301 tests passed. Ruff, strict mypy, and `git diff --check` passed. A separate FFmpeg integration check decoded the newly encoded WebM, including its Opus audio.

@@ -83,7 +83,7 @@ pipx install git+https://github.com/Aak4shz/Personal_ClipForge.git
 makepkg -si
 ```
 
-The v1.0.0 recipe uses a checksum-verified source snapshot until a tagged release is available.
+The recipe on `main` builds from the checksum-verified `v1.0.0` source archive.
 
 The `PKGBUILD` depends on system `ffmpeg` and Arch's packaged Python dependencies, and installs `/usr/bin/clipforge`, the `clipforge(1)` man page, the `GPL-3.0-only` license, and bash/zsh completion files.
 
