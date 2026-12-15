@@ -1,0 +1,198 @@
+"""Integration tests for status, report, config, clean, and config.yaml precedence."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from clipforge.cli.main import app
+from clipforge.core.constants import ExitCode
+from clipforge.storage.manifest import read_manifest
+
+runner = CliRunner()
+
+
+def _make_sample_mp4(path: Path, duration: float = 6.0) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size=320x240:rate=24:duration={duration}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={duration}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_config_command_and_yaml_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg_cfg = tmp_path / "xdg_config"
+    xdg_data = tmp_path / "xdg_data"
+    xdg_state = tmp_path / "xdg_state"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_cfg))
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg_state))
+
+    cfg_dir = xdg_cfg / "clipforge"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "config.yaml"
+    cfg_file.write_text(
+        f"processing:\n  clip_duration_seconds: 3.0\n"
+        f"output:\n  profile: fast\n"
+        f"quality:\n  metric: none\n"
+        f"paths:\n  database: {xdg_data}/clipforge/jobs.db\n  logs: {xdg_state}/clipforge/logs\n",
+        encoding="utf-8",
+    )
+
+    path_res = runner.invoke(app, ["config", "--path"])
+    assert path_res.exit_code == 0
+    assert str(cfg_file) in path_res.output
+
+    json_res = runner.invoke(app, ["config", "--json"])
+    assert json_res.exit_code == 0
+    parsed = json.loads(json_res.output)
+    assert parsed["processing"]["clip_duration_seconds"] == 3.0
+    assert parsed["output"]["profile"] == "fast"
+    assert parsed["quality"]["metric"] == "none"
+
+    bad_cfg = tmp_path / "bad.yaml"
+    bad_cfg.write_text("output:\n  nonexistent_key: true\n", encoding="utf-8")
+    bad_res = runner.invoke(app, ["config", "--file", str(bad_cfg)])
+    assert bad_res.exit_code == ExitCode.USAGE.value
+    assert "nonexistent_key" in bad_res.output
+
+    # Verify split honors config.yaml (duration 3.0 -> 2 clips on 6s video) without --duration
+    video = tmp_path / "sample.mp4"
+    _make_sample_mp4(video, duration=6.0)
+    out_dir = tmp_path / "out"
+
+    dry_res = runner.invoke(
+        app,
+        ["split", str(video), "--output", str(out_dir), "--dry-run", "--json"],
+    )
+    assert dry_res.exit_code == 0
+    plan_json = json.loads(dry_res.output)
+    assert plan_json["clip_count"] == 2
+
+    # CLI flag overrides config.yaml
+    dry_cli = runner.invoke(
+        app,
+        ["split", str(video), "--output", str(out_dir), "--duration", "2", "--dry-run", "--json"],
+    )
+    assert dry_cli.exit_code == 0
+    assert json.loads(dry_cli.output)["clip_count"] == 3
+
+
+def test_split_status_report_clean_and_verify_e2e(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg_cfg = tmp_path / "xdg_config"
+    xdg_data = tmp_path / "xdg_data"
+    xdg_state = tmp_path / "xdg_state"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_cfg))
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data))
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg_state))
+
+    video = tmp_path / "sample.mp4"
+    _make_sample_mp4(video, duration=4.0)
+    out_dir = tmp_path / "clips_out"
+
+    res = runner.invoke(
+        app,
+        [
+            "split",
+            str(video),
+            "--output",
+            str(out_dir),
+            "--duration",
+            "2",
+            "--profile",
+            "fast",
+            "--quality-metric",
+            "none",
+            "--no-dashboard",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out_dir / "clip_0001.webm").is_file()
+    assert (out_dir / "clip_0002.webm").is_file()
+    manifest = read_manifest(out_dir)
+    assert manifest is not None
+    assert manifest["completed_clips"] == 2
+
+    # status command (table + json)
+    st = runner.invoke(app, ["status", str(video), "--output", str(out_dir), "--json"])
+    assert st.exit_code == 0, st.output
+    st_data = json.loads(st.output)
+    assert st_data["job"]["completed_clips"] == 2
+    assert len(st_data["clips"]) == 2
+
+    st_all = runner.invoke(app, ["status", "--json"])
+    assert st_all.exit_code == 0
+    assert len(json.loads(st_all.output)["jobs"]) == 1
+
+    # report command (json + export)
+    exported = tmp_path / "exported_report.json"
+    rp = runner.invoke(
+        app,
+        ["report", str(video), "--output", str(out_dir), "--export", str(exported), "--json"],
+    )
+    assert rp.exit_code == 0, rp.output
+    rp_data = json.loads(rp.output)
+    assert rp_data["expected_clips"] == 2
+    assert rp_data["completed_clips"] == 2
+    assert exported.is_file()
+    assert json.loads(exported.read_text(encoding="utf-8")) == rp_data
+
+    # clean command: plants orphan .part & passlog, verifies dry-run + actual clean keep real clips
+    tmp_sub = out_dir / ".clipforge_tmp"
+    tmp_sub.mkdir(exist_ok=True)
+    orphan_part = tmp_sub / "clip_0099.webm.part"
+    orphan_log = tmp_sub / "clip_0099_passlog-0.log"
+    orphan_part.write_bytes(b"orphan")
+    orphan_log.write_bytes(b"passlog")
+
+    cl_dry = runner.invoke(app, ["clean", str(out_dir), "--dry-run"])
+    assert cl_dry.exit_code == 0
+    assert orphan_part.is_file()
+
+    cl = runner.invoke(app, ["clean", str(out_dir)])
+    assert cl.exit_code == 0
+    assert not orphan_part.exists()
+    assert not orphan_log.exists()
+    assert (out_dir / "clip_0001.webm").is_file()
+    assert (out_dir / "manifest.json").is_file()
+    assert (out_dir / "report.json").is_file()
+
+    # verify command agrees with disk
+    vf = runner.invoke(app, ["verify", str(video), "--output", str(out_dir)])
+    assert vf.exit_code == 0, vf.output
+
+    # duplicate split on same input + output refuses cleanly (exit 2, RULE-19)
+    dup = runner.invoke(app, ["split", str(video), "-o", str(out_dir), "--no-dashboard"])
+    assert dup.exit_code == 2
+    assert "fix:" in dup.output
