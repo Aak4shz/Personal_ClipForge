@@ -117,9 +117,11 @@ def run(
         config = config_from_snapshot(stored)
         config.paths.database = db_path
         plan = plan_from_snapshot(probe_data, stored, config)
-        validate_saved_boundaries(plan, load_job_clips(db_path, job_id), total=job["total_clips"])
+        clips = load_job_clips(db_path, job_id)
+        validate_saved_boundaries(plan, clips, total=job["total_clips"])
         job_id, pending = prepare_resume(db_path, input_path, out_dir)
-        _render_resume_start(console, job_id, state, len(pending), out_dir)
+        remaining = len(pending) + plan.clip_count - len(clips)
+        _render_resume_start(console, job_id, state, remaining, out_dir)
 
         def _on_clip_start(idx: int, total: int) -> None:
             console.print(f"  Encoding clip {idx}/{total}...", end="\r")

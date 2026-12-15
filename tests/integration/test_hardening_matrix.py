@@ -401,6 +401,8 @@ def test_acceptance_sm1_to_sm7_contract(tmp_path: Path, monkeypatch: pytest.Monk
 
     resumed = runner.invoke(app, ["resume", str(video), "--output", str(out_dir)])
     assert resumed.exit_code == ExitCode.SUCCESS.value, resumed.output
+    assert "2 clip(s) still need encoding" in " ".join(resumed.output.split())
+    assert "Encoding clip 1/3" not in resumed.output
 
     # Verify SM-1 (<= 4 MiB), SM-2 (0 duplicate encodes on clip 1), SM-6 (DB == manifest == report)
     clips_disk = sorted(out_dir.glob("clip_*.webm"))

@@ -63,22 +63,21 @@ next: what this unblocks or points at
 
 | Field | Value |
 |---|---|
-| Project state | All 15 phases complete (v1.0.0 ready) |
-| Current phase | Phase 15 (Packaging), done |
-| Next action | Commit and tag v1.0.0 when owner requests |
-| Blockers | None |
-| Last session | 2026-12-02: completed Phase 15 (Packaging):
-- `src/clipforge/__init__.py` and `pyproject.toml`: bumped version to `1.0.0` with PEP 621 dynamic metadata (`clipforge.__version__`), classifiers, and URLs; `clipforge --version` reports `clipforge 1.0.0`
-- `PKGBUILD`: Arch Linux package definition with system `ffmpeg`, `GPL-3.0-only`, `docs/clipforge.1`, `LICENSE`, and bash/zsh shell completions; `makepkg --printsrcinfo` clean
-- `docs/clipforge.1` and `src/clipforge/cli/main.py`: complete man page synced with all 16 commands and flags (`groff -man -Tutf8 -ww` clean) and explicit `add_completion=True`
-- `CHANGELOG.md`, `README.md`, `Phases.md`, `PRD.md`, `ARCHITECTURE.md`: assembled v1.0.0 changelog, added installation/completion docs, flipped status badge to `v1.0.0_stable`, reconciled phase status
-- `tests/unit/test_packaging.py`: 4 tests verifying version single source, bash/zsh completion callbacks (`FR-CLI-04`), man page parity with Typer CLI, and `PKGBUILD` metadata
-evidence: pytest 290 passed; mypy --strict 0 issues in 73 files (`src/clipforge` + `test_packaging.py`); ruff check clean; outside-repo clean wheel install passed `doctor`, `probe`, 60-clip 10-minute `split` (all 60/60 clips <= 4 MiB), `verify`, and `status` |
-| Coding session plan | Phase 15: packaging - complete |
+| Project state | All 15 phases complete. The v1.0.0 candidate with the resume progress fix passed release verification. |
+| Current phase | Release preparation |
+| Next action | Publish the verified `v1.0.0` tag, then update `PKGBUILD` to use the published archive and verify the Arch build. |
+| Pending verification | Package-index dependency installation and an Arch build from the release tag. The current `PKGBUILD` still uses `400c09d`. |
+| Last session | 2026-12-15. Fixed resume progress, ran 313 tests, and verified an offline wheel installation. |
 
 ## 3. Completed work log
 
 Newest first.
+
+### 2026-12-15 · v1.0.0 release verification
+
+what: `resume` counts planned clips without saved rows, and the scheduler emits start events only for clips it processes. Extended the existing integration test to check both messages.
+evidence: 313 tests passed. Ruff and strict mypy passed. Built the wheel from `834d610` plus the resume fix and installed it outside the checkout with locally staged runtime dependencies. On the 10-minute synthetic 1080p fixture with the fast profile and four threads, `Ctrl+C` interrupted after clip 1, `resume` processed the remaining 59, and deep verification passed. All 60 clips were within 4 MiB, with one successful encode each. SQLite, manifest, report, and on-disk SHA-256 hashes agreed. Temporary logs are under `/tmp/clipforge-wheel.e7h3mT`.
+next: publish the verified tag, then update the Arch source checksum and verify the package against the tag.
 
 ### 2026-12-02 · Phase 15, Packaging
 
@@ -283,10 +282,10 @@ Blueprint milestone mapping (for cross-reference with the PRD): M0 is Phase 1; M
 | Field | Value |
 |---|---|
 | Claimed by | (none) |
-| Phase | All 15 phases done (v1.0.0 ready) |
+| Phase | v1.0.0 release verification complete |
 | Files in flight | none |
-| In-flight detail | Phase 15 complete and verified (290 tests pass, mypy strict and ruff check clean, clean outside-repo 60-clip split verified). Ready for git commit and v1.0.0 tag. |
-| Claimed at | 2026-12-02 |
+| In-flight detail | Verified the resume fix and offline wheel install. GitHub publication and the Arch build remain pending. |
+| Claimed at | — |
 
 ## 6. Decisions log
 

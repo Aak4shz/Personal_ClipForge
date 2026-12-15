@@ -413,11 +413,11 @@ def _run_job_locked(
                 break
 
             clip_idx = boundary.index + 1
-            if on_clip_start:
-                on_clip_start(clip_idx, plan.clip_count)
-
             if clip_idx in finished:
                 continue
+
+            if on_clip_start:
+                on_clip_start(clip_idx, plan.clip_count)
 
             # Runtime disk guard before each encode (Phase 9 / Phase 13): pause
             # the job cleanly with completed clips intact and raise FatalJobError.
