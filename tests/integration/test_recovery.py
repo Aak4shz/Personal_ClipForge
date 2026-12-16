@@ -403,13 +403,27 @@ def test_verify_agrees_with_disk(tmp_path: Path) -> None:
         [
             {"index": 1, "state": "COMPLETED", "path": str(out_dir / "clip_0001.webm")},
             {"index": 2, "state": "COMPLETED", "path": str(out_dir / "clip_0002.webm")},
-            {"index": 3, "state": "FAILED", "path": str(out_dir / "clip_0003.webm")},
+            {"index": 3, "state": "FAILED", "path": None},
         ],
     )
 
     result = _run_cli(["verify", str(input_file)], out_dir)
     assert result.exit_code == ExitCode.SUCCESS.value, result.stdout
     assert "Verify OK" in result.stdout
+
+    quarantine = out_dir / ".clipforge-quarantine-test"
+    quarantine.mkdir()
+    (quarantine / "clip_0003.webm").write_bytes(b"quarantined")
+    result = _run_cli(["verify", str(input_file)], out_dir)
+    assert result.exit_code == ExitCode.SUCCESS.value, result.stdout
+
+    for name in ("clip_0003.webm", "clip_01.webm"):
+        unexpected = out_dir / name
+        unexpected.write_bytes(b"unexpected")
+        result = _run_cli(["verify", str(input_file)], out_dir)
+        assert result.exit_code == ExitCode.COMPLETED_WITH_ISSUES.value, result.stdout
+        assert "unexpected" in result.stdout
+        unexpected.unlink()
 
 
 def test_verify_deep_reports_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
