@@ -6,12 +6,15 @@ process agree on isolation and durability (RULE-22).
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from clipforge.utils.paths import ensure_private_dir, ensure_private_file
+from clipforge.core.errors import UsageError
+from clipforge.utils.paths import ensure_private_dir
 
 
 def _connect(db_path: Path, *, durable: bool = False) -> sqlite3.Connection:
@@ -22,9 +25,27 @@ def _connect(db_path: Path, *, durable: bool = False) -> sqlite3.Connection:
     - synchronous=NORMAL: durable enough for WAL, not fsync-per-commit slow
     """
     ensure_private_dir(db_path.parent)
+    try:
+        # Opening and closing an existing database outside SQLite can drop its locks.
+        for suffix in ("-journal", "-wal", "-shm", ""):
+            path = db_path.with_name(db_path.name + suffix)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                try:
+                    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                except FileExistsError:
+                    info = path.lstat()
+                else:
+                    continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise UsageError(what=f"expected a regular database file with one link: {path}")
+    except OSError as exc:
+        raise UsageError(what=f"cannot prepare database: {db_path}", meaning=str(exc)) from exc
     conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
     try:
-        ensure_private_file(db_path)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL" if durable else "PRAGMA synchronous=NORMAL")
