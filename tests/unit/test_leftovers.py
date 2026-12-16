@@ -30,7 +30,6 @@ from clipforge.utils.hashing import fingerprints_match, sha256_file
 from clipforge.utils.paths import (
     ensure_contained_path,
     ensure_private_dir,
-    ensure_private_file,
     validate_output_dir,
 )
 
@@ -66,11 +65,6 @@ def test_private_permissions_and_db(tmp_path: Path) -> None:
     ensure_private_dir(d)
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
 
-    f = d / "priv.txt"
-    f.write_text("secret", encoding="utf-8")
-    ensure_private_file(f)
-    assert stat.S_IMODE(f.stat().st_mode) == 0o600
-
     db_path = tmp_path / "state" / "jobs.db"
     conn = _connect(db_path)
     try:
@@ -79,6 +73,32 @@ def test_private_permissions_and_db(tmp_path: Path) -> None:
         conn.close()
     assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+
+    db_path.parent.chmod(0o750)
+    db_path.chmod(0o640)
+    _connect(db_path).close()
+    assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o750
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o640
+
+
+def test_database_and_logs_reject_unsafe_paths(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(shared, target_is_directory=True)
+    with pytest.raises(UsageError):
+        _connect(alias / "new" / "jobs.db")
+    assert not (shared / "new").exists()
+
+    original = tmp_path / "keep"
+    original.write_text("keep", encoding="utf-8")
+    (shared / "jobs.db-wal").symlink_to(original)
+    with pytest.raises(UsageError):
+        _connect(shared / "jobs.db")
+    (shared / "application.log").symlink_to(original)
+    with pytest.raises(UsageError):
+        configure_job_logger(shared, job_id=1)
+    assert original.read_text(encoding="utf-8") == "keep"
 
 
 def test_path_containment_and_output_overlap(tmp_path: Path) -> None:
@@ -143,6 +163,21 @@ def test_log_bounds_rotation_and_permissions(tmp_path: Path) -> None:
         p = log_dir / fname
         assert p.is_file()
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+    log_dir.chmod(0o750)
+    app_log = log_dir / "application.log"
+    app_log.chmod(0o640)
+    logger, close_fn = configure_job_logger(log_dir, job_id=7)
+    try:
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o750
+        assert stat.S_IMODE(app_log.stat().st_mode) == 0o640
+        handler = logger.handlers[0]
+        assert isinstance(handler, logging.handlers.RotatingFileHandler)
+        handler.doRollover()
+        assert stat.S_IMODE(app_log.stat().st_mode) == 0o600
+        assert stat.S_IMODE((log_dir / "application.log.1").stat().st_mode) == 0o640
+    finally:
+        close_fn()
 
 
 def test_report_build_write_read_and_summary(tmp_path: Path) -> None:
