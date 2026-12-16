@@ -36,7 +36,7 @@ from clipforge.storage.repo import (
     update_clip_state,
 )
 from clipforge.storage.schema import init_schema
-from clipforge.utils.hashing import fingerprint
+from clipforge.utils.hashing import fingerprint, sha256_file
 
 runner = CliRunner()
 
@@ -192,8 +192,7 @@ def test_interrupt_resume_zero_reencode(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not _has_ffmpeg_and_ffprobe(), reason="ffmpeg/ffprobe not available")
-def test_resume_prepare_resets_in_flight_and_missing(tmp_path: Path) -> None:
-    """prepare_resume resets in-flight clips and clips whose output vanished (FR-RES-02)."""
+def test_resume_prepare_rechecks_published_clips(tmp_path: Path) -> None:
     db_path = tmp_path / "db" / "clipforge.db"
     out_dir = tmp_path / "out"
     out_dir.mkdir(parents=True)
@@ -209,6 +208,8 @@ def test_resume_prepare_resets_in_flight_and_missing(tmp_path: Path) -> None:
     insert_clip(db_path, job_id, 1, 0, 10_000_000)
     insert_clip(db_path, job_id, 2, 10_000_000, 10_000_000)
     insert_clip(db_path, job_id, 3, 20_000_000, 10_000_000)
+    insert_clip(db_path, job_id, 4, 30_000_000, 10_000_000)
+    insert_clip(db_path, job_id, 5, 40_000_000, 10_000_000)
 
     # Clip 1: ENCODING (in-flight, crash left it). Clip 2: COMPLETED but file gone.
     # Clip 3: COMPLETED and file intact (must stay COMPLETED).
@@ -218,16 +219,41 @@ def test_resume_prepare_resets_in_flight_and_missing(tmp_path: Path) -> None:
     completed_path = out_dir / "clip_0003.webm"
     completed_path.write_bytes(b"y" * 2000)
     update_clip_state(
-        db_path, job_id, 3, ClipState.COMPLETED, output_path=completed_path, size_bytes=2000
+        db_path,
+        job_id,
+        3,
+        ClipState.COMPLETED,
+        output_path=completed_path,
+        size_bytes=2000,
+        sha256=sha256_file(completed_path),
     )
+    changed = out_dir / "clip_0004.webm"
+    changed.write_bytes(b"verified")
+    update_clip_state(
+        db_path,
+        job_id,
+        4,
+        ClipState.NEEDS_REVIEW,
+        output_path=changed,
+        size_bytes=8,
+        sha256=sha256_file(changed),
+    )
+    changed.write_bytes(b"replaced")
+    legacy = out_dir / "clip_0005.webm"
+    legacy.write_bytes(b"legacy")
+    update_clip_state(db_path, job_id, 5, ClipState.COMPLETED, output_path=legacy, size_bytes=6)
 
     _job_id, pending = prepare_resume(db_path, input_file, out_dir)
 
     pending_indices = sorted(cast(int, c["index"]) for c in pending)
-    assert pending_indices == [1, 2], f"clips 1 and 2 reset to PENDING, got {pending_indices}"
+    assert pending_indices == [1, 2, 4, 5]
     clips = load_job_clips(db_path, job_id)
     states = {c["index"]: c["state"] for c in clips}
     assert states[3] == ClipState.COMPLETED.value, "clip 3 intact on disk stays COMPLETED"
+    assert not changed.exists() and not legacy.exists()
+    assert {
+        path.name: path.read_bytes() for path in out_dir.glob(".clipforge-quarantine-*/*.webm")
+    } == {changed.name: b"replaced", legacy.name: b"legacy"}
 
 
 def test_disk_full_pause_with_completed_intact(
