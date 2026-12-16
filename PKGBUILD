@@ -1,12 +1,13 @@
 # Maintainer: Aakash <https://github.com/Aak4shz/Personal_ClipForge>
 
-pkgname=clipforge
+pkgname=personal-clipforge
 pkgver=1.0.0
-pkgrel=2
+pkgrel=1
 pkgdesc="Offline CLI that splits local videos into verified 10-second WebM clips under a hard 4 MiB cap"
 arch=('any')
 url="https://github.com/Aak4shz/Personal_ClipForge"
 license=('GPL-3.0-only')
+conflicts=('clipforge')
 depends=(
     'ffmpeg'
     'python'
