@@ -7,6 +7,8 @@ re-encoding finished clips or losing any that were in flight.
 
 from __future__ import annotations
 
+import re
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -35,6 +37,49 @@ _CONFIG_SECTIONS = (
     "fault_tolerance",
     "performance",
 )
+PUBLISHED_STATES = (ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value)
+
+
+def _published_path(output_dir: Path, clip: dict[str, object]) -> Path | None:
+    path = clip["output_path"]
+    if isinstance(path, str):
+        name = Path(path).name
+        match = re.fullmatch(r"clip_([0-9]{1,20})\.webm", name)
+        if match and int(match[1]) == clip["index"]:
+            return output_dir / name
+    return None
+
+
+def _has_verified_file(path: Path | None, clip: dict[str, object]) -> bool:
+    digest = clip.get("sha256")
+    return (
+        path is not None
+        and isinstance(digest, str)
+        and bool(digest)
+        and not path.is_symlink()
+        and path.is_file()
+        and 0 < path.stat().st_size == clip["size_bytes"]
+        and sha256_file(path) == digest
+    )
+
+
+def unverified_published_clips(
+    output_dir: Path, clips: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """Locate published records that cannot be matched to their stored digest."""
+    invalid = []
+    for clip in clips:
+        if clip["state"] not in PUBLISHED_STATES:
+            continue
+        try:
+            if not _has_verified_file(_published_path(output_dir, clip), clip):
+                invalid.append(clip)
+        except OSError as exc:
+            raise UsageError(
+                what=f"cannot check published clip {clip['index']} in {output_dir}",
+                meaning=str(exc),
+            ) from exc
+    return invalid
 
 
 def fingerprint_file(path: Path) -> str:
@@ -135,13 +180,11 @@ def recover_publications(output_dir: Path, clips: list[dict[str, object]]) -> No
             fix="restore the original work directory before resuming",
         )
     for clip in clips:
-        path = clip["output_path"]
-        if not isinstance(path, str) or clip["state"] not in {
-            ClipState.COMPLETED.value,
-            ClipState.NEEDS_REVIEW.value,
-        }:
+        if clip["state"] not in PUBLISHED_STATES:
             continue
-        final = output_dir / Path(path).name
+        final = _published_path(output_dir, clip)
+        if final is None:
+            continue
         staged = tmp_dir / f"{final.name}.ready"
         if staged.is_symlink():
             raise UsageError(
@@ -176,9 +219,8 @@ def _prepare_resume_locked(
     """Prepare an interrupted job for resume.
 
     Loads the existing job row, resets any in-flight clips back to PENDING,
-    and marks clips whose output file vanished as PENDING again (so they get
-    re-encoded). Completed clips with intact files are left untouched
-    (RULE-66).
+    and marks published clips without a matching stored digest as PENDING
+    again so they get re-encoded (RULE-66).
 
     Returns the job id and the list of clip dicts to process (those still
     PENDING after reset), in index order.
@@ -187,7 +229,9 @@ def _prepare_resume_locked(
     if found is None:
         raise FileNotFoundError(f"no job for {input_path} -> {output_dir}")
     job_id, state = found
-    recover_publications(output_dir, load_job_clips(db_path, job_id))
+    clips = load_job_clips(db_path, job_id)
+    recover_publications(output_dir, clips)
+    invalid = unverified_published_clips(output_dir, clips)
 
     # Re-open the job as PROCESSING so a second run can continue
     if not set_job_state(db_path, job_id, JobState.PROCESSING, expected=state):
@@ -196,22 +240,27 @@ def _prepare_resume_locked(
     # Reset clips left in-flight by a crash (ENCODING / VERIFYING / RETRYING)
     reset_in_flight_clips(db_path, job_id)
 
-    # Reload clips after reset
-    clips = load_job_clips(db_path, job_id)
-
-    # Any COMPLETED clip whose output file disappeared goes back to PENDING
-    for c in clips:
-        if c["state"] in (ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value):
-            p = output_dir / Path(str(c["output_path"])).name
-            if not (not p.is_symlink() and p.is_file() and p.stat().st_size == c["size_bytes"]):
-                with connect(db_path) as conn:
-                    conn.execute(
-                        'UPDATE clips SET state = ? WHERE job_id = ? AND "index" = ?',
-                        (ClipState.PENDING.value, job_id, c["index"]),
+    quarantine: Path | None = None
+    for clip in invalid:
+        path = _published_path(output_dir, clip)
+        if path is not None and (path.is_symlink() or path.is_file()):
+            try:
+                if quarantine is None:
+                    quarantine = Path(
+                        tempfile.mkdtemp(prefix=".clipforge-quarantine-", dir=output_dir)
                     )
-                c["state"] = ClipState.PENDING.value
+                path.rename(quarantine / path.name)
+            except OSError as exc:
+                raise UsageError(what=f"cannot quarantine {path}", meaning=str(exc)) from exc
+        with connect(db_path) as conn:
+            conn.execute(
+                "UPDATE clips SET state = ?, output_path = NULL, size_bytes = 0, sha256 = NULL "
+                'WHERE job_id = ? AND "index" = ?',
+                (ClipState.PENDING.value, job_id, clip["index"]),
+            )
 
     # Clips still PENDING need encoding; FAILED clips stay out (Phase 11 retry)
+    clips = load_job_clips(db_path, job_id)
     pending = [c for c in clips if c["state"] == ClipState.PENDING.value]
     pending.sort(key=lambda c: cast(int, c["index"]))
     return job_id, pending
