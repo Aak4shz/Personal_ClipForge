@@ -23,6 +23,7 @@ from clipforge.manager.recovery import (
     plan_from_snapshot,
     prepare_resume,
     recover_publications,
+    unverified_published_clips,
     validate_saved_boundaries,
 )
 from clipforge.manager.scheduler import ClipResult, run_job
@@ -64,7 +65,6 @@ def run(
 
     cfg = load_cli_config()
     db_path = cfg.paths.database
-    db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
     try:
         init_schema(conn)
@@ -90,17 +90,26 @@ def run(
                 fix=f"check the database file at {db_path} is intact",
             )
 
-        if deep_verify and state != JobState.CANCELLED.value:
-            clips = load_job_clips(db_path, job_id)
-            recover_publications(out_dir, clips)
-            _deep_verify_completed(out_dir, clips)
-
-        if state in {
+        terminal = state in {
             JobState.COMPLETED.value,
             JobState.COMPLETED_WITH_ISSUES.value,
             JobState.CANCELLED.value,
             JobState.FAILED.value,
-        }:
+        }
+        if state != JobState.CANCELLED.value and (terminal or deep_verify):
+            clips = load_job_clips(db_path, job_id)
+            recover_publications(out_dir, clips)
+            if deep_verify:
+                _deep_verify_completed(out_dir, clips)
+            if terminal:
+                invalid = unverified_published_clips(out_dir, clips)
+                if invalid:
+                    for clip in invalid:
+                        console.print(
+                            f"Clip {clip['index']} cannot be verified against its stored SHA-256."
+                        )
+                    raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
+        if terminal:
             _render_done(console, job, out_dir)
             raise typer.Exit(code=ExitCode.SUCCESS.value)
 
