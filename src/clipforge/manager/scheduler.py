@@ -9,7 +9,6 @@ mutation happens (the transaction rule).
 from __future__ import annotations
 
 import contextlib
-import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -66,6 +65,7 @@ from clipforge.optimizer.size_loop import (
 from clipforge.planner.plan import JobPlan
 from clipforge.probe.metadata import ProbeData
 from clipforge.reporting.report import build_job_report, write_report
+from clipforge.storage.db import _connect
 from clipforge.storage.manifest import manifest_clips, read_manifest, write_manifest
 from clipforge.storage.repo import (
     append_attempt,
@@ -82,11 +82,7 @@ from clipforge.storage.repo import (
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish
 from clipforge.utils.hashing import fingerprint, sha256_file
-from clipforge.utils.paths import (
-    ensure_private_dir,
-    ensure_private_file,
-    validate_output_dir,
-)
+from clipforge.utils.paths import validate_output_dir
 
 
 def _clean_passlogs(tmp_dir: Path, clip_filename: str) -> None:
@@ -240,13 +236,11 @@ def _run_job_locked(
     }
 
     # Ensure schema exists before any DB write (RULE-22)
-    ensure_private_dir(db_path.parent)
-    _schema_conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+    _schema_conn = _connect(db_path)
     try:
         init_schema(_schema_conn)
     finally:
         _schema_conn.close()
-    ensure_private_file(db_path)
 
     owners = jobs_at_output(db_path, output_dir)
     if job_id is None:
