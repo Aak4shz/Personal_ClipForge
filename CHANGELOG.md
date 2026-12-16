@@ -2,10 +2,13 @@
 
 All notable changes to ClipForge live here.
 
-## [Unreleased]
+## [2.0.0]
 
 - New builds install Personal ClipForge as the `personal-clipforge` package and expose the `psclip` command, man page, and shell completions.
 - Existing job databases, logs, and configuration are available at their existing XDG paths. Update scripts and completion setup to call `psclip`.
+- Cleanup previews job-owned files before deletion. Resume checks published clip hashes, and batch jobs report rejected inputs in their exit status.
+- Report exports support redaction. Report and manifest readers validate their schemas and sizes. Planning caps jobs at 20,000 clips, and each encode has a wall-clock deadline.
+- Release assets include checksums, build attestations, and a Python dependency SBOM.
 
 ## [1.0.0] - 2026-12-02
 

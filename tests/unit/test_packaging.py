@@ -22,7 +22,6 @@ def test_fr_cli_04_version_single_source_and_pyproject_dynamic() -> None:
     project = pyproject["project"]
     assert project["name"] == "personal-clipforge"
     assert project["scripts"] == {"psclip": "clipforge.cli.main:run"}
-    assert __version__ == "1.0.0"
     assert "version" in project.get("dynamic", [])
     assert "version" not in project
     assert pyproject["tool"]["setuptools"]["dynamic"]["version"] == {
@@ -72,6 +71,7 @@ def test_m9_man_page_covers_all_commands_and_options() -> None:
     """Every command and option exposed by the CLI is documented in docs/psclip.1."""
     man_path = REPO_ROOT / "docs" / "psclip.1"
     man_raw = man_path.read_text(encoding="utf-8")
+    assert f'"psclip {__version__}"' in man_raw.splitlines()[0]
     # Unescape groff \- hyphens to inspect plain flag names.
     man_plain = man_raw.replace(r"\-", "-")
 
