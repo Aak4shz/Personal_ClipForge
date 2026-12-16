@@ -16,6 +16,20 @@ from clipforge.storage.manifest import read_manifest
 runner = CliRunner()
 
 
+def test_clean_requires_explicit_job_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    unrelated = tmp_path / "download.part"
+    unrelated.write_bytes(b"keep")
+
+    for args in (["clean", "--yes"], ["clean", str(tmp_path), "--yes"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == ExitCode.USAGE.value, result.output
+        assert unrelated.read_bytes() == b"keep"
+        assert not (tmp_path / ".clipforge.lock").exists()
+
+
 def _make_sample_mp4(path: Path, duration: float = 6.0) -> None:
     subprocess.run(
         [
@@ -171,19 +185,29 @@ def test_split_status_report_clean_and_verify_e2e(
     # clean command: plants orphan .part & passlog, verifies dry-run + actual clean keep real clips
     tmp_sub = out_dir / ".clipforge_tmp"
     tmp_sub.mkdir(exist_ok=True)
-    orphan_part = tmp_sub / "clip_0099.webm.part"
-    orphan_log = tmp_sub / "clip_0099_passlog-0.log"
+    orphan_part = tmp_sub / "clip_0001.webm.part"
+    orphan_log = tmp_sub / "clip_0001.webm_passlog-0.log"
+    unrelated = out_dir / "download.part"
+    unexpected = tmp_sub / "clip_0099.webm.part"
+    ready = tmp_sub / "clip_0001.webm.ready"
+    symlink = tmp_sub / "clip_0002.webm.part"
     orphan_part.write_bytes(b"orphan")
     orphan_log.write_bytes(b"passlog")
+    for path in (unrelated, unexpected, ready):
+        path.write_bytes(b"keep")
+    symlink.symlink_to(unrelated)
 
-    cl_dry = runner.invoke(app, ["clean", str(out_dir), "--dry-run"])
+    cl_dry = runner.invoke(app, ["clean", str(out_dir)])
     assert cl_dry.exit_code == 0
+    assert "Dry run" in cl_dry.output
     assert orphan_part.is_file()
 
-    cl = runner.invoke(app, ["clean", str(out_dir)])
+    cl = runner.invoke(app, ["clean", str(out_dir), "--yes"])
     assert cl.exit_code == 0
     assert not orphan_part.exists()
     assert not orphan_log.exists()
+    assert all(path.is_file() for path in (unrelated, unexpected, ready))
+    assert symlink.is_symlink()
     assert (out_dir / "clip_0001.webm").is_file()
     assert (out_dir / "manifest.json").is_file()
     assert (out_dir / "report.json").is_file()
@@ -196,3 +220,14 @@ def test_split_status_report_clean_and_verify_e2e(
     dup = runner.invoke(app, ["split", str(video), "-o", str(out_dir), "--no-dashboard"])
     assert dup.exit_code == 2
     assert "fix:" in dup.output
+
+    ready.unlink()
+    resume_args = ["resume", str(video), "--output", str(out_dir)]
+    intact = runner.invoke(app, resume_args)
+    assert intact.exit_code == ExitCode.SUCCESS.value, intact.output
+    clip = out_dir / "clip_0001.webm"
+    content = clip.read_bytes()
+    clip.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+    corrupted = runner.invoke(app, resume_args)
+    assert corrupted.exit_code == ExitCode.COMPLETED_WITH_ISSUES.value, corrupted.output
+    assert "stored SHA-256" in corrupted.output
