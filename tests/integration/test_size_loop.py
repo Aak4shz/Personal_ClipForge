@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -112,12 +113,15 @@ def test_size_loop_exhaustion_honest_failure(sample_video: Path, tmp_path: Path)
             str(impossible_size),
             "--profile",
             "fast",
+            "--json-progress",
         ],
     )
 
-    assert result.exit_code == ExitCode.FATAL.value
-    assert "FAILED_SIZE" in result.stdout
-    assert "after 4" in result.stdout
+    assert result.exit_code == ExitCode.FATAL.value, result.output
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    (clip_done,) = [event for event in events if event["event"] == "clip_done"]
+    assert clip_done["state"] == "FAILED_SIZE"
+    assert "after 4" in clip_done["error"]
 
     # Never publishes an oversize file
     assert not (out_dir / "clip_0001.webm").exists()

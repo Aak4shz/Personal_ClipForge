@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from clipforge.cli.main import app
@@ -282,4 +283,4 @@ def test_split_status_report_clean_and_verify_e2e(
     clip.write_bytes(bytes([content[0] ^ 1]) + content[1:])
     corrupted = runner.invoke(app, resume_args)
     assert corrupted.exit_code == ExitCode.COMPLETED_WITH_ISSUES.value, corrupted.output
-    assert "stored SHA-256" in corrupted.output
+    assert "stored SHA-256" in Text.from_ansi(corrupted.output).plain

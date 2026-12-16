@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from clipforge.cli.exit_codes import ExitCode
@@ -155,7 +156,9 @@ def test_batch_counts_input_rejections(
         assert summary["issues"] == len(summary["rejected"]) == issues
     else:
         assert "missing.mp4" in result.stdout
-        assert f"{int(has_success)} completed, {issues} issue(s)." in result.stdout
+        assert f"{int(has_success)} completed, {issues} issue(s)." in Text.from_ansi(
+            result.stdout
+        ).plain
 
 
 def test_batch_same_stem_gets_distinct_folders(
