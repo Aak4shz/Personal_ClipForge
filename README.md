@@ -7,11 +7,11 @@
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
-![Status](https://img.shields.io/badge/status-v1.0.0_stable-brightgreen)
+![Status](https://img.shields.io/badge/status-v2.0.0_stable-brightgreen)
 
 </div>
 
-> **Stable tag: v1.0.0.** The current checkout uses `psclip` for all 16 CLI commands. See [CHANGELOG.md](CHANGELOG.md), [Phases.md](Phases.md), and the [`psclip` man page](docs/psclip.1).
+> **[Stable release v2.0.0](https://github.com/Aak4shz/Personal_ClipForge/releases/tag/v2.0.0).** Use `psclip` for all 16 CLI commands. See [CHANGELOG.md](CHANGELOG.md), [Phases.md](Phases.md), and the [`psclip` man page](docs/psclip.1).
 
 ---
 
@@ -68,28 +68,16 @@ Use your distribution's patched FFmpeg with FFprobe, the `libvpx-vp9` and `libop
 ### pipx (any Linux with Python 3.11+)
 
 ```bash
-pipx install .
+pipx install 'git+https://github.com/Aak4shz/Personal_ClipForge.git@v2.0.0'
 ```
 
-The current checkout installs the `personal-clipforge` package and exposes `psclip`. It uses the existing XDG locations for configuration, jobs, and logs. Update scripts and shell completions to use `psclip`.
+The `personal-clipforge` package exposes `psclip`. It uses the existing XDG locations for configuration, jobs, and logs. Update scripts and shell completions to use `psclip`.
 
-The older `v1.0.0` source tag still installs the `clipforge` command:
-
-```bash
-pipx install 'git+https://github.com/Aak4shz/Personal_ClipForge.git@v1.0.0'
-```
+To install from a local development checkout, run `pipx install .`. The [older `v1.0.0` source tag](https://github.com/Aak4shz/Personal_ClipForge/tree/v1.0.0) still installs the original `clipforge` command.
 
 ### Arch Linux (PKGBUILD)
 
-To install `psclip` on Arch, build `personal-clipforge` from the current committed checkout:
-
-```bash
-psclip_packages=$(mktemp -d)
-bash scripts/build-arch-package.sh "$psclip_packages"
-sudo pacman -U "$psclip_packages"/personal-clipforge-*-any.pkg.tar.zst
-```
-
-The standalone recipe still builds the checksum-verified `v1.0.0` source archive with its original `clipforge` command:
+The standalone `PKGBUILD` on `main` builds `personal-clipforge` from the checksum-verified `v2.0.0` source archive. Copy the recipe from `main` into a separate build directory:
 
 ```bash
 clipforge_build_dir=$(mktemp -d)
@@ -98,7 +86,15 @@ cd "$clipforge_build_dir"
 makepkg -si
 ```
 
-The Arch recipe declares a conflict with `clipforge` because earlier Arch builds of this project used that package name and installed the same Python module. Each build includes a man page and bash/zsh completions for its launcher.
+To package a development build from the current committed checkout:
+
+```bash
+psclip_packages=$(mktemp -d)
+bash scripts/build-arch-package.sh "$psclip_packages"
+sudo pacman -U "$psclip_packages"/personal-clipforge-*-any.pkg.tar.zst
+```
+
+The Arch recipe declares a conflict with `clipforge` because earlier Arch builds of this project used that package name and installed the same Python module. The package includes the `psclip` man page and bash/zsh completions.
 
 Rebuild after an Arch Python minor upgrade, such as 3.14 to 3.15. The package installs into the Python version's site-packages directory.
 

@@ -2,7 +2,7 @@
 
 All notable changes to ClipForge live here.
 
-## [2.0.0]
+## [2.0.0] - 2026-12-16
 
 - New builds install Personal ClipForge as the `personal-clipforge` package and expose the `psclip` command, man page, and shell completions.
 - Existing job databases, logs, and configuration are available at their existing XDG paths. Update scripts and completion setup to call `psclip`.

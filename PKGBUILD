@@ -1,7 +1,7 @@
 # Maintainer: Aakash <https://github.com/Aak4shz/Personal_ClipForge>
 
 pkgname=personal-clipforge
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="Offline CLI that splits local videos into verified 10-second WebM clips under a hard 4 MiB cap"
 arch=('any')
@@ -27,31 +27,29 @@ optdepends=(
     'vmaf: optional VMAF perceptual quality metric support'
 )
 source=("$pkgname-$pkgver.tar.gz::https://codeload.github.com/Aak4shz/Personal_ClipForge/tar.gz/refs/tags/v$pkgver")
-sha256sums=('41c8737006bc4b53fa4c338334132f5d0956e9b74e8871e5849c3b94be49d0ba')
+sha256sums=('9c45b3e38b4482cd81c85976820112329380351e94b04538e89efcbf200a0778')
 
 build() {
     cd "Personal_ClipForge-$pkgver"
-    python -m build --wheel --no-isolation
+    /usr/bin/python -m build --wheel --no-isolation
 }
 
 check() {
     cd "Personal_ClipForge-$pkgver"
     local _wheel=(dist/*.whl)
-    PYTHONPATH="$PWD/${_wheel[0]}" python -c 'from clipforge.cli.main import run; run()' --version
+    PYTHONPATH="$PWD/${_wheel[0]}" /usr/bin/python -c 'from clipforge.cli.main import run; run()' --version
 }
 
 package() {
     cd "Personal_ClipForge-$pkgver"
-    python -m installer --destdir="$pkgdir" dist/*.whl
+    /usr/bin/python -m installer --destdir="$pkgdir" dist/*.whl
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
     local _command=psclip
-    # The stable v1.0.0 source archive still ships the original launcher.
-    [[ -x "$pkgdir/usr/bin/$_command" ]] || _command=clipforge
     install -Dm644 "docs/$_command.1" "$pkgdir/usr/share/man/man1/$_command.1"
 
     local _site
-    _site="$(python -c 'import site; print(site.getsitepackages()[0])')"
+    _site="$(/usr/bin/python -c 'import site; print(site.getsitepackages()[0])')"
     install -d \
         "$pkgdir/usr/share/bash-completion/completions" \
         "$pkgdir/usr/share/zsh/site-functions"
