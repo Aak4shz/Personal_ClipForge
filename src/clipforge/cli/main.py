@@ -112,7 +112,7 @@ app.command(
     "benchmark",
     help="Measure profiles and thread counts on this machine.",
 )(_wrap_command(benchmark.run))
-app.command("clean", help="Remove orphan .part and temporary files.")(_wrap_command(clean.run))
+app.command("clean", help="Preview or remove orphan encoding files.")(_wrap_command(clean.run))
 
 # Uncaught per-clip outcomes mean the run ended with issues, not that it crashed
 _EXIT_CODES: tuple[tuple[type[ClipForgeError], int], ...] = (
