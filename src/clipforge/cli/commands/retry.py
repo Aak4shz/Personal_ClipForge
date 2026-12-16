@@ -120,7 +120,6 @@ def run(
 
     cfg = load_cli_config()
     db_path = cfg.paths.database
-    db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = _connect(db_path)
     try:
         init_schema(conn)
