@@ -9,6 +9,19 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
+# Arch packaging artifacts
+/src/Personal_ClipForge-[0-9]*/
+/src/clipforge-[0-9]*.tar.gz
+/src/personal-clipforge-[0-9]*.tar.gz
+/pkg/clipforge/
+/pkg/clipforge-debug/
+/pkg/personal-clipforge/
+/pkg/personal-clipforge-debug/
+/clipforge-[0-9]*.tar.gz
+/personal-clipforge-[0-9]*.tar.gz
+/clipforge-[0-9]*.pkg.tar.*
+/personal-clipforge-[0-9]*.pkg.tar.*
+
 # ClipForge runtime artifacts
 tests/fixtures/
 *.part
