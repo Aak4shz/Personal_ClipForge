@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -130,6 +131,31 @@ def test_batch_two_good_one_bad_keeps_outputs_separate(
     assert (root / "good2" / "clip_0001.webm").is_file()
     assert not (root / "bad").exists()
     assert "cannot probe bad.mp4" in result.stdout
+
+
+@pytest.mark.parametrize("json_progress", [False, True])
+@pytest.mark.parametrize("has_success", [False, True])
+def test_batch_counts_input_rejections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_progress: bool, has_success: bool
+) -> None:
+    _install_fakes(monkeypatch, bad_names={"bad.mp4"})
+    args = ["batch", str(tmp_path / "missing.mp4"), "--yes", "--output", str(tmp_path / "out")]
+    if has_success:
+        args.extend([str(_touch(tmp_path / "good.mp4")), str(_touch(tmp_path / "bad.mp4"))])
+    if json_progress:
+        args.append("--json-progress")
+    result = runner.invoke(app, args)
+    expected = ExitCode.COMPLETED_WITH_ISSUES if has_success else ExitCode.FATAL
+    issues = 2 if has_success else 1
+    assert result.exit_code == expected.value, result.stdout
+    if json_progress:
+        summary = json.loads(result.stdout.splitlines()[-1])
+        assert summary["event"] == "batch_end"
+        assert summary["completed_jobs"] == int(has_success)
+        assert summary["issues"] == len(summary["rejected"]) == issues
+    else:
+        assert "missing.mp4" in result.stdout
+        assert f"{int(has_success)} completed, {issues} issue(s)." in result.stdout
 
 
 def test_batch_same_stem_gets_distinct_folders(
