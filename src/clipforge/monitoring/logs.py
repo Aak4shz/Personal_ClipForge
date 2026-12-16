@@ -4,16 +4,28 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from io import TextIOWrapper
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from clipforge.utils.paths import ensure_private_dir, ensure_private_file
+from clipforge.utils.paths import ensure_private_dir, open_private_file
 
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 _APP_MAX_BYTES = 5 * 1024 * 1024
 _JOB_MAX_BYTES = 10 * 1024 * 1024
 _BACKUP_COUNT = 3
 _DB_STDERR_MAX_BYTES = 2048
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self) -> TextIOWrapper:
+        return open(
+            self.baseFilename,
+            "a",
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=open_private_file,
+        )
 
 
 def bound_stderr_tail(stderr: str, max_bytes: int = _DB_STDERR_MAX_BYTES) -> str:
@@ -44,37 +56,26 @@ def configure_job_logger(log_dir: Path, job_id: int) -> tuple[logging.Logger, Ca
 
     formatter = logging.Formatter(_LOG_FORMAT)
 
-    app_handler = RotatingFileHandler(
-        app_log, maxBytes=_APP_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8"
-    )
-    app_handler.setLevel(logging.INFO)
-    app_handler.setFormatter(formatter)
-
-    err_handler = RotatingFileHandler(
-        err_log, maxBytes=_APP_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8"
-    )
-    err_handler.setLevel(logging.ERROR)
-    err_handler.setFormatter(formatter)
-
-    job_handler = RotatingFileHandler(
-        job_log, maxBytes=_JOB_MAX_BYTES, backupCount=2, encoding="utf-8"
-    )
-    job_handler.setLevel(logging.DEBUG)
-    job_handler.setFormatter(formatter)
-
-    logger.addHandler(app_handler)
-    logger.addHandler(err_handler)
-    logger.addHandler(job_handler)
-
-    for log_path in (app_log, err_log, job_log):
-        ensure_private_file(log_path)
-
     def _close() -> None:
         for h in list(logger.handlers):
             h.flush()
             logger.removeHandler(h)
             h.close()
-        for log_path in (app_log, err_log, job_log):
-            ensure_private_file(log_path)
+
+    try:
+        for path, max_bytes, backups, level in (
+            (app_log, _APP_MAX_BYTES, _BACKUP_COUNT, logging.INFO),
+            (err_log, _APP_MAX_BYTES, _BACKUP_COUNT, logging.ERROR),
+            (job_log, _JOB_MAX_BYTES, 2, logging.DEBUG),
+        ):
+            handler = _PrivateRotatingFileHandler(
+                path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8"
+            )
+            handler.setLevel(level)
+            handler.setFormatter(formatter)
+            logger.addHandler(handler)
+    except BaseException:
+        _close()
+        raise
 
     return logger, _close
