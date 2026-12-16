@@ -8,8 +8,8 @@ XDG default otherwise, per the XDG base directory specification.
 
 from __future__ import annotations
 
-import contextlib
 import os
+import stat
 from pathlib import Path
 
 from clipforge.core.errors import UsageError
@@ -39,18 +39,35 @@ def state_home() -> Path:
 
 
 def ensure_private_dir(path: Path) -> Path:
-    """Create directory if needed and restrict permissions to 0700 (FR-SEC-04)."""
-    path.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o700)
+    """Create missing directories with private permissions."""
+    for directory in reversed((path, *path.parents)):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            if stat.S_ISDIR(directory.lstat().st_mode):
+                continue
+            raise UsageError(what=f"not a real directory: {directory}") from None
+        except OSError as exc:
+            raise UsageError(
+                what=f"cannot create directory: {directory}", meaning=str(exc)
+            ) from exc
     return path
 
 
-def ensure_private_file(path: Path) -> None:
-    """Restrict an existing file's permissions to 0600 (FR-SEC-04)."""
-    if path.exists():
-        with contextlib.suppress(OSError):
-            os.chmod(path, 0o600)
+def open_private_file(path: str | Path, flags: int) -> int:
+    """Open a regular file with one link, creating it with private permissions."""
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                return fd
+            raise UsageError(what=f"expected a regular file with one link: {path}")
+        except BaseException:
+            os.close(fd)
+            raise
+    except OSError as exc:
+        raise UsageError(what=f"cannot open file: {path}", meaning=str(exc)) from exc
 
 
 def ensure_contained_path(base_dir: Path, target: Path) -> Path:
