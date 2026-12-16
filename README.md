@@ -79,13 +79,18 @@ pipx install git+https://github.com/Aak4shz/Personal_ClipForge.git
 
 ### Arch Linux (PKGBUILD)
 
+From the checkout, copy the recipe into a separate build directory.
+
 ```bash
+clipforge_build_dir=$(mktemp -d)
+cp PKGBUILD "$clipforge_build_dir/"
+cd "$clipforge_build_dir"
 makepkg -si
 ```
 
 The recipe on `main` builds from the checksum-verified `v1.0.0` source archive.
 
-The `PKGBUILD` depends on system `ffmpeg` and Arch's packaged Python dependencies, and installs `/usr/bin/clipforge`, the `clipforge(1)` man page, the `GPL-3.0-only` license, and bash/zsh completion files.
+The resulting Arch package is `personal-clipforge`. It retains the `clipforge` command, so it conflicts with the unrelated AUR package named `clipforge`. This recipe installs the `clipforge(1)` man page and bash/zsh completions alongside the command.
 
 ### Shell completion and man page
 
@@ -369,8 +374,8 @@ Resume (`clipforge resume <input> [--output DIR]`, or rerunning `split` on the s
 
 1. Loads the job from SQLite
 2. Checks the input fingerprint and refuses if the source file changed
-3. Quick-verifies every completed clip (file, size, ffprobe header)
-4. Resets clips whose completed files are missing or invalid back to `PENDING`
+3. Checks each published clip's file type, size, and stored SHA-256
+4. Queues missing, changed, or legacy unhashed clips for re-encoding. Existing unverified files are preserved in `.clipforge-quarantine-*` folders.
 5. Cleans up orphan `.part` files
 6. Moves interrupted clips back to `PENDING`
 7. Leaves `FAILED` clips alone; those need an explicit `retry --failed`
@@ -469,7 +474,7 @@ Built with Typer: 16 subcommands, auto-help, shell completion.
 | `clipforge report [input]` | Print or export the report (`--job-id`, `--export`, `--json`) |
 | `clipforge config` | Show and validate config (`--path`, `--file`, `--json`) |
 | `clipforge benchmark [input]` | Encode sample clips, report time, size, RAM, temperature |
-| `clipforge clean [dir]` | Remove orphan temp files (`--input`, `--dry-run`) |
+| `clipforge clean <dir>` | Preview orphan encoding files in a job with a manifest. Use `--yes` to delete or `--input <file>` to select a job directory. |
 
 Completed clips are protected by default: re-encoding one requires an explicit `--clip N --force`, and a fresh output replaces the old one only after the new version passes verification. Reprocessing or retrying an input whose fingerprint changed is refused.
 
