@@ -135,18 +135,9 @@ def run(
         else:
             rejected.append(problem)
 
-    if not readable:
-        for reason in rejected:
-            console.print(f"[red]rejected[/red] {reason}")
-        raise UsageError(
-            what="no readable video inputs",
-            meaning="none of the given paths expanded to a readable video file",
-            fix="check the paths; folders are scanned for known video extensions",
-        )
-
     root = output if output is not None else Path(".")
 
-    if not yes:
+    if readable and not yes:
         if not sys.stdin.isatty():
             raise UsageError(
                 what="batch confirmation required",
@@ -159,16 +150,15 @@ def run(
         typer.confirm("Proceed?", abort=True)
 
     db_path = cfg.paths.database
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = _connect(db_path)
-    try:
-        init_schema(conn)
-    finally:
-        conn.close()
+    if readable:
+        conn = _connect(db_path)
+        try:
+            init_schema(conn)
+        finally:
+            conn.close()
 
     used_dirs: set[Path] = set()
     results: list[tuple[Path, Path, JobResult]] = []
-    failures = 0
 
     for index, input_path in enumerate(readable, start=1):
         out_dir = _unique_out_dir(db_path, root, input_path, used_dirs)
@@ -180,7 +170,6 @@ def run(
 
         existing = job_exists(db_path, input_path, out_dir)
         if existing is not None:
-            failures += 1
             rejected.append(
                 f"{input_path}: a job already exists in {out_dir} (state {existing[1]}); "
                 "use `clipforge resume` or pick another --output"
@@ -250,12 +239,10 @@ def run(
             )
             results.append((input_path, out_dir, job_result))
         except ClipForgeError as exc:
-            failures += 1
             rejected.append(f"{input_path}: {exc.what}")
             if not json_progress:
                 console.print(f"[red]rejected[/red] {exc.what}")
         except Exception as exc:
-            failures += 1
             rejected.append(f"{input_path}: {exc}")
             if not json_progress:
                 console.print(f"[red]failed[/red] {input_path}: {exc}")
@@ -264,7 +251,7 @@ def run(
                 dashboard.close()
 
     completed_jobs = sum(1 for _, _, result in results if result.state == JobState.COMPLETED)
-    issues = failures + sum(1 for _, _, result in results if result.state != JobState.COMPLETED)
+    issues = len(rejected) + len(results) - completed_jobs
 
     if json_progress:
         typer.echo(
@@ -281,6 +268,7 @@ def run(
         )
     else:
         _render_summary(console, results, rejected, root)
+        console.print(f"{completed_jobs} completed, {issues} issue(s).")
 
     if issues == 0:
         raise typer.Exit(code=ExitCode.SUCCESS.value)
