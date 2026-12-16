@@ -170,7 +170,9 @@ Show command help and exit.
 .B clipforge resume
 [\fIOPTIONS\fR] \fIINPUT_PATH\fR
 .PP
-Continue an interrupted or paused job after verifying the input SHA-256 fingerprint. Completed clips are left untouched.
+Continue an interrupted or paused job after verifying the input SHA-256 fingerprint.
+Published clips are kept when their recorded size and SHA-256 match.
+Missing or unverified clips are queued for encoding, and existing unverified files are moved into quarantine directories.
 .TP
 .BR \-o ", " \-\-output " " \fIPATH\fR
 Output directory of the job to resume (default: \fI./<video_name>/\fR).
@@ -315,13 +317,17 @@ Show command help and exit.
 .B clipforge clean
 [\fIOPTIONS\fR] [\fIOUTPUT_DIR\fR]
 .PP
-Remove orphan \fI.part\fR and FFmpeg pass-log temporary files inside an output directory without touching finished clips.
+Preview orphan \fI.part\fR and FFmpeg pass-log files for a ClipForge job with a manifest.
+Select a job by output directory or input filename.
 .TP
 .BR \-i ", " \-\-input " " \fIPATH\fR
 Infer the output directory \fI./<video_name>/\fR from an input video filename.
 .TP
 .BR \-n ", " \-\-dry\-run
 List orphan temporary files without deleting them.
+.TP
+.B \-\-yes
+Delete the listed orphan encoding files.
 .TP
 .B \-\-help
 Show command help and exit.
