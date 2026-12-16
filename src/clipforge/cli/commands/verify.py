@@ -32,6 +32,7 @@ from clipforge.storage.repo import job_exists, jobs_at_output, load_job, load_jo
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish, atomic_write_json
 from clipforge.utils.hashing import fingerprint, sha256_file
+from clipforge.utils.paths import ensure_private_dir
 
 _PUBLISHED = {ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value}
 _FAILED = {ClipState.FAILED.value, ClipState.FAILED_LIMIT.value, ClipState.FAILED_SIZE.value}
@@ -212,13 +213,11 @@ def _compare(
     db_rows = {cast(int, c["index"]): c for c in load_job_clips(db_path, job_id)}
     total = cast(int, job["total_clips"])
     width = max(4, len(str(total)))
-    files = {
-        int(digits): path
-        for path in out_dir.glob("clip_*.webm")
-        if (digits := path.stem.removeprefix("clip_")).isascii()
-        and digits.isdecimal()
-        and len(digits) <= 20
-    }
+    files: dict[int, list[str]] = {}
+    for path in sorted(out_dir.glob("clip_*.webm")):
+        digits = path.stem.removeprefix("clip_")
+        if digits.isascii() and digits.isdecimal() and len(digits) <= 20:
+            files.setdefault(int(digits), []).append(path.name)
     mismatch = False
     if manifest is not None and (
         manifest.get("job_id") != job_id
@@ -253,8 +252,19 @@ def _compare(
                     reasons.append(f"recorded {key} differs")
             if db_row["state"] in _PUBLISHED:
                 reasons.extend(clip_issues(out_dir, db_row, manifest_row, deep=deep, total=total))
-            elif index in files and db_row["state"] not in _FAILED:
-                reasons.append(f"file on disk with state {db_row['state']}")
+                stored_path = manifest_row.get("path") or db_row.get("output_path")
+                expected = (
+                    Path(stored_path).name
+                    if isinstance(stored_path, str)
+                    else f"clip_{index:0{width}d}.webm"
+                )
+                reasons.extend(
+                    f"unexpected published file: {name}"
+                    for name in files.get(index, ())
+                    if name != expected
+                )
+            elif index in files:
+                reasons.append(f"unexpected published file with state {db_row['state']}")
         mismatch |= bool(reasons)
         table.add_row(
             f"{index:0{width}d}", "[red]MISMATCH" if reasons else "[green]OK", "; ".join(reasons)
@@ -312,7 +322,7 @@ def _rebuild_from_manifest(
 
     if recorded_input is None:
         raise ValueError("legacy manifest does not identify its input without a database")
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(db_path.parent)
     with tempfile.TemporaryDirectory(prefix=".clipforge-rebuild-", dir=db_path.parent) as work:
         replacement = Path(work) / db_path.name
         conn = _connect(replacement)
