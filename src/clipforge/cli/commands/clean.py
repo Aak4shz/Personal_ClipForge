@@ -1,109 +1,108 @@
-"""The ``clean`` command: remove orphan .part and temporary files safely (FR-CLI-01)."""
+"""Preview or remove orphan encoding files from a ClipForge job."""
 
 from __future__ import annotations
 
-import contextlib
+import os
+import re
+import stat
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
 
-from clipforge.core.constants import ExitCode
 from clipforge.core.errors import UsageError
 from clipforge.manager.locks import JobLock
+from clipforge.storage.manifest import manifest_clips, read_manifest
+
+_ENCODING_TEMP = re.compile(r"clip_([0-9]{4,20})\.webm(?:\.part|_passlog-0\.log(?:\.mbtree)?)")
 
 
-def _find_orphans(output_dir: Path) -> list[Path]:
-    """Locate orphan temporary artifacts; never touch finished clips, manifest, or report."""
-    candidates: list[Path] = []
-    tmp_dir = output_dir / ".clipforge_tmp"
-    if not tmp_dir.is_symlink() and tmp_dir.is_dir():
-        for p in sorted(tmp_dir.iterdir()):
-            if (
-                not p.is_symlink()
-                and p.is_file()
-                and (p.name.endswith(".part") or "_passlog" in p.name)
-            ):
-                candidates.append(p)
-    for pattern in (
-        "*.part",
-        "*_passlog*",
-        ".manifest.json.tmp",
-        ".report.json.tmp",
-        ".manifest.json.tmp-*",
-        ".report.json.tmp-*",
-    ):
-        for p in sorted(output_dir.glob(pattern)):
-            if not p.is_symlink() and p.is_file() and p not in candidates:
-                candidates.append(p)
-    return candidates
+def _job_clip_count(target: Path) -> int:
+    manifest = read_manifest(target)
+    if manifest is not None:
+        job_id = manifest.get("job_id")
+        try:
+            clips = manifest_clips(manifest)
+            total = manifest.get("total_clips", max(clips, default=0))
+            if type(job_id) is int and job_id > 0 and type(total) is int and total >= 0:
+                return total
+        except ValueError:
+            pass
+    raise UsageError(
+        what=f"no valid ClipForge manifest in {target}",
+        fix="pass a ClipForge job output directory",
+    )
 
 
 def run(
     output_dir: Annotated[
-        Path | None,
-        typer.Argument(help="Output directory to clean (default: current directory)."),
+        Path | None, typer.Argument(help="ClipForge job output directory.")
     ] = None,
     input_path: Annotated[
         Path | None,
-        typer.Option(
-            "--input",
-            "-i",
-            help="Infer output directory ./<video_name>/ from the input file name.",
-        ),
+        typer.Option("--input", "-i", help="Select ./<video_name>/ from an input filename."),
     ] = None,
     dry_run: Annotated[
         bool,
-        typer.Option("--dry-run", "-n", help="List orphan temp files without deleting them."),
+        typer.Option("--dry-run", "-n", help="Preview cleanup (the default)."),
     ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Delete the listed orphan files.")] = False,
 ) -> None:
-    """Remove orphan .part, passlog, and temp files while holding the output lock."""
-    target = output_dir or (Path(f"./{input_path.stem}") if input_path is not None else Path("."))
-    if not target.exists():
+    """Preview orphan encoding files. Pass --yes to delete them."""
+    if output_dir is not None:
+        target = output_dir
+    elif input_path is not None:
+        target = Path(input_path.stem)
+    else:
         raise UsageError(
-            what=f"output directory not found: {target}",
-            meaning="there is no folder at that path to clean",
-            fix="pass an existing split output directory",
+            what="cleanup requires an output directory",
+            fix="pass a ClipForge output directory or select it with --input",
         )
-    if not target.is_dir():
-        raise UsageError(
-            what=f"not a directory: {target}",
-            meaning="clipforge clean expects an output directory",
-            fix="pass the directory path containing .clipforge_tmp or .part files",
-        )
+    if target.is_symlink() or not target.is_dir():
+        raise UsageError(what=f"not a regular job directory: {target}")
 
+    _job_clip_count(target)
     console = Console()
     with JobLock(target):
-        orphans = _find_orphans(target)
-        if not orphans:
-            console.print(f"[green]Clean:[/green] no orphan temp files in {target}")
-            raise typer.Exit(code=ExitCode.SUCCESS.value)
+        total = _job_clip_count(target)
+        scratch = target / ".clipforge_tmp"
+        try:
+            fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            console.print(f"No orphan encoding files in {target}", markup=False)
+            return
+        except OSError as exc:
+            raise UsageError(
+                what=f"cannot open cleanup directory {scratch}", meaning=str(exc)
+            ) from exc
 
-        total_bytes = sum(p.stat().st_size for p in orphans if p.exists())
-        if dry_run:
-            console.print(
-                f"[yellow]Dry run:[/yellow] would remove {len(orphans)} file(s) "
-                f"({total_bytes:,} bytes) in {target}:"
-            )
-            for p in orphans:
-                console.print(f"  {p}")
-            raise typer.Exit(code=ExitCode.SUCCESS.value)
+        try:
+            width = max(4, len(str(total)))
+            files: list[str] = []
+            for name in sorted(os.listdir(fd)):
+                match = _ENCODING_TEMP.fullmatch(name)
+                if match is None or len(match[1]) != width or not 1 <= int(match[1]) <= total:
+                    continue
+                file_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(file_stat.st_mode):
+                    files.append(name)
 
-        removed = 0
-        for p in orphans:
-            with contextlib.suppress(OSError):
-                p.unlink(missing_ok=True)
-                removed += 1
-
-        tmp_dir = target / ".clipforge_tmp"
-        if not tmp_dir.is_symlink() and tmp_dir.is_dir():
-            with contextlib.suppress(OSError):
-                if not any(tmp_dir.iterdir()):
-                    tmp_dir.rmdir()
-
-        console.print(
-            f"[bold green]Cleaned:[/bold green] removed {removed} orphan file(s) "
-            f"({total_bytes:,} bytes) in {target}"
-        )
-        raise typer.Exit(code=ExitCode.SUCCESS.value)
+            if not files:
+                console.print(f"No orphan encoding files in {target}", markup=False)
+                return
+            console.print(f"Orphan encoding files in {target}", markup=False)
+            for name in files:
+                console.print(f"  {scratch / name}", markup=False)
+            if dry_run or not yes:
+                console.print("Dry run. Pass --yes to delete these files.")
+                return
+            for name in files:
+                os.unlink(name, dir_fd=fd)
+            console.print(f"Removed {len(files)} orphan encoding file(s).")
+        except OSError as exc:
+            raise UsageError(
+                what=f"cleanup could not finish in {scratch}", meaning=str(exc)
+            ) from exc
+        finally:
+            os.close(fd)
