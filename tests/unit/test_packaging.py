@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 
 import typer.main
+from rich.text import Text
 from typer.testing import CliRunner
 
 from clipforge import __version__
@@ -39,8 +40,9 @@ def test_fr_cli_04_shell_completion_flags_and_callbacks() -> None:
     runner = CliRunner()
     help_res = runner.invoke(app, ["--help"])
     assert help_res.exit_code == 0
-    assert "--install-completion" in help_res.output
-    assert "--show-completion" in help_res.output
+    help_text = Text.from_ansi(help_res.output).plain
+    assert "--install-completion" in help_text
+    assert "--show-completion" in help_text
 
     bash_res = runner.invoke(
         app,
