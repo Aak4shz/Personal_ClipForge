@@ -51,10 +51,7 @@ class Dashboard:
         self.output_dir = output_dir
 
         self.live_enabled = (
-            enabled
-            and not no_dashboard
-            and not json_progress
-            and bool(console.is_terminal)
+            enabled and not no_dashboard and not json_progress and bool(console.is_terminal)
         )
         self._live: Live | None = None
         self._started_at = time.monotonic()
@@ -87,13 +84,14 @@ class Dashboard:
         else:
             self.console.print(f"batch: {self.total_clips} clip(s)")
 
-    def close(self) -> None:
+    def close(self, state: str | None = None) -> None:
         if not self.enabled:
             return
         if self.json_progress:
             self._emit(
                 {
                     "event": "end",
+                    **({"state": state} if state is not None else {}),
                     "total_clips": self.total_clips,
                     "completed": self._completed,
                     "failed": self._failed,
@@ -107,8 +105,7 @@ class Dashboard:
             self._live = None
         else:
             self.console.print(
-                f"done: {self._completed} completed, {self._failed} failed, "
-                f"{self._review} review"
+                f"done: {self._completed} completed, {self._failed} failed, {self._review} review"
             )
 
     # -- scheduler callbacks ----------------------------------------------
@@ -126,6 +123,15 @@ class Dashboard:
             self._refresh(force=True)
         else:
             self.console.print(f"clip {index}/{total} started")
+
+    def on_job_started(self, job_id: int) -> None:
+        if self.enabled and self.json_progress:
+            self._emit({"event": "job_started", "job_id": job_id})
+
+    def on_clip_phase(self, index: int, phase: str, attempt: int) -> None:
+        """Expose detailed stages only to machine readers."""
+        if self.enabled and self.json_progress:
+            self._emit({"event": "clip_phase", "index": index, "phase": phase, "attempt": attempt})
 
     def on_clip_progress(self, index: int, frame: ProgressFrame) -> None:
         if not self.enabled:
@@ -223,7 +229,10 @@ class Dashboard:
         remaining_current = max(0.0, self.clip_duration_seconds - self._out_time_seconds)
         pending = max(
             0,
-            self.total_clips - self._completed - self._failed - self._review
+            self.total_clips
+            - self._completed
+            - self._failed
+            - self._review
             - (1 if self._current_index is not None else 0),
         )
         per_clip = self.clip_duration_seconds / self._speed
@@ -298,9 +307,7 @@ class Dashboard:
             return {
                 "cpu_percent": float(psutil.cpu_percent(interval=None)),
                 "ram_percent": float(psutil.virtual_memory().percent),
-                "disk_free_gib": (
-                    round(usage.free / (1024**3), 1) if usage is not None else 0.0
-                ),
+                "disk_free_gib": (round(usage.free / (1024**3), 1) if usage is not None else 0.0),
             }
         except Exception:
             return {}
