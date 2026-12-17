@@ -152,6 +152,8 @@ def run_job(
     on_clip_start: Callable[[int, int], None] | None = None,
     on_clip_progress: Callable[[int, ProgressFrame], None] | None = None,
     on_clip_done: Callable[[ClipResult], None] | None = None,
+    on_clip_phase: Callable[[int, str, int], None] | None = None,
+    on_job_started: Callable[[int], None] | None = None,
 ) -> JobResult:
     """Execute the full job sequentially with SQLite persistence (RULE-22).
 
@@ -172,6 +174,8 @@ def run_job(
         on_clip_start: Optional callback when a clip starts (idx_1_based, total).
         on_clip_progress: Optional callback invoked on FFmpeg progress frames.
         on_clip_done: Optional callback invoked when a clip finishes.
+        on_clip_phase: Optional callback providing clip phase and encode attempt.
+        on_job_started: Optional callback providing the persisted job ID.
 
     Returns:
         JobResult summarizing the outcome of all clips.
@@ -198,6 +202,8 @@ def run_job(
             on_clip_start=on_clip_start,
             on_clip_progress=on_clip_progress,
             on_clip_done=on_clip_done,
+            on_clip_phase=on_clip_phase,
+            on_job_started=on_job_started,
             tmp_dir=tmp_dir,
         )
 
@@ -212,6 +218,8 @@ def _run_job_locked(
     on_clip_start: Callable[[int, int], None] | None,
     on_clip_progress: Callable[[int, ProgressFrame], None] | None,
     on_clip_done: Callable[[ClipResult], None] | None,
+    on_clip_phase: Callable[[int, str, int], None] | None,
+    on_job_started: Callable[[int], None] | None,
     tmp_dir: Path,
 ) -> JobResult:
     """Job body executed while holding the output-folder lock (Phase 9)."""
@@ -281,6 +289,8 @@ def _run_job_locked(
     current = load_job(db_path, job_id)
     if current is not None and current["state"] != JobState.PAUSED.value:
         set_job_state(db_path, job_id, JobState.PROCESSING, expected=str(current["state"]))
+    if on_job_started:
+        on_job_started(job_id)
     tmp_dir.mkdir(mode=0o700, exist_ok=True)
 
     logger, close_logger = configure_job_logger(config.paths.logs, job_id)
@@ -532,6 +542,8 @@ def _run_job_locked(
                 )
 
                 if is_two_pass:
+                    if on_clip_phase:
+                        on_clip_phase(clip_idx, "analysis", attempt_number + 1)
                     # Pass 1: Analysis pass
                     pass1_cmd = build_clip_command(
                         probe=probe,
@@ -656,6 +668,8 @@ def _run_job_locked(
 
                 total_encodes += 1
                 attempt_number += 1
+                if on_clip_phase:
+                    on_clip_phase(clip_idx, "encoding", attempt_number)
                 encode_res = run_encode(
                     cmd=cmd,
                     output_part_path=part_path,
@@ -848,6 +862,8 @@ def _run_job_locked(
                 exp_h = (
                     degradation_state.target_height if degradation_state.downscaled else source_h
                 )
+                if on_clip_phase:
+                    on_clip_phase(clip_idx, "verifying", attempt_number)
                 tier0 = verify_clip(
                     clip_path=part_path,
                     max_size_bytes=config.output.max_size,
@@ -896,6 +912,8 @@ def _run_job_locked(
                     break
 
                 # Tier 1/2 Quality Gate (FR-OPT-08..10)
+                if on_clip_phase:
+                    on_clip_phase(clip_idx, "quality", attempt_number)
                 q_verdict = check_quality_gate(
                     clip_path=part_path,
                     source_path=probe.input_path,
@@ -942,6 +960,8 @@ def _run_job_locked(
             pub_path = final_path if is_pub else None
             digest = sha256_file(part_path) if is_pub else None
             if is_pub:
+                if on_clip_phase:
+                    on_clip_phase(clip_idx, "publishing", attempt_number)
                 atomic_publish(part_path, ready_path)
             update_clip_state(
                 db_path,
