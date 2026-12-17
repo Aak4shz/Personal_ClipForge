@@ -160,9 +160,22 @@ def run(
     used_dirs: set[Path] = set()
     results: list[tuple[Path, Path, JobResult]] = []
 
+    interrupted = False
     for index, input_path in enumerate(readable, start=1):
         out_dir = _unique_out_dir(db_path, root, input_path, used_dirs)
-        if not json_progress:
+        if json_progress:
+            typer.echo(
+                json.dumps(
+                    {
+                        "event": "batch_input",
+                        "index": index,
+                        "total_inputs": len(readable),
+                        "input": str(input_path),
+                        "output": str(out_dir),
+                    }
+                )
+            )
+        else:
             console.print(
                 f"\n[bold cyan]({index}/{len(readable)})[/bold cyan] {input_path.name} "
                 f"-> [green]{out_dir}[/green]"
@@ -236,8 +249,13 @@ def run(
                 on_clip_start=dashboard.on_clip_start,
                 on_clip_progress=dashboard.on_clip_progress,
                 on_clip_done=_on_done,
+                on_clip_phase=dashboard.on_clip_phase,
+                on_job_started=dashboard.on_job_started,
             )
             results.append((input_path, out_dir, job_result))
+            if job_result.state == JobState.INTERRUPTED:
+                interrupted = True
+                break
         except ClipForgeError as exc:
             rejected.append(f"{input_path}: {exc.what}")
             if not json_progress:
@@ -258,6 +276,7 @@ def run(
             json.dumps(
                 {
                     "event": "batch_end",
+                    "interrupted": interrupted,
                     "jobs": len(results),
                     "completed_jobs": completed_jobs,
                     "issues": issues,
@@ -270,6 +289,8 @@ def run(
         _render_summary(console, results, rejected, root)
         console.print(f"{completed_jobs} completed, {issues} issue(s).")
 
+    if interrupted:
+        raise typer.Exit(code=ExitCode.INTERRUPTED.value)
     if issues == 0:
         raise typer.Exit(code=ExitCode.SUCCESS.value)
     if completed_jobs == 0:
