@@ -13,6 +13,7 @@ depends=(
     'python>=3.11'
     'python-psutil>=7.2.2'
     'python-pydantic>=2.14.2'
+    'python-pillow>=13.0.0'
     'python-rich>=15.0.0'
     'python-typer>=0.29.1'
     'python-yaml>=6.0.3'
