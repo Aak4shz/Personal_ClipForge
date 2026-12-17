@@ -77,13 +77,15 @@ To install from a local development checkout, run `pipx install .`. The [older `
 
 ### Arch Linux (PKGBUILD)
 
-The standalone `PKGBUILD` on `main` builds `personal-clipforge` from the checksum-verified `v2.0.0` source archive. Copy the recipe from `main` into a separate build directory:
+The standalone `PKGBUILD` on `main` builds `personal-clipforge` from the checksum-verified `v2.0.0` source archive. Run these commands as your regular user from any directory.
 
 ```bash
-clipforge_build_dir=$(mktemp -d)
-cp PKGBUILD "$clipforge_build_dir/"
-cd "$clipforge_build_dir"
-makepkg -si
+sudo pacman -S --needed base-devel curl &&
+    clipforge_build_dir=$(mktemp -d) &&
+    cd "$clipforge_build_dir" &&
+    curl --fail --show-error --location --output PKGBUILD \
+        https://raw.githubusercontent.com/Aak4shz/Personal_ClipForge/main/PKGBUILD &&
+    makepkg -si
 ```
 
 To package a development build from the current committed checkout:
