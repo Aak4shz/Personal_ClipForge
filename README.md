@@ -106,6 +106,34 @@ Pushing a version tag runs CI and prepares a draft GitHub release for review. Th
 
 Download the assets and `SHA256SUMS` from the same release. Check them with `sha256sum -c SHA256SUMS`. Use `gh attestation verify <asset> --repo Aak4shz/Personal_ClipForge` to check each asset's GitHub build provenance. The release also includes the tested Python runtime SBOM and the Arch FFmpeg, VP9, and Opus package versions.
 
+### Interactive terminal workspace (TUI)
+
+Install the optional dependency in a virtual environment:
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install '.[tui]'
+.venv/bin/psclip tui
+```
+
+This does not replace your system `psclip`. It reads the same XDG configuration and job database.
+FFmpeg and FFprobe still come from your distribution.
+
+- Drop a file into the focused **Video File** field, or use **Browse** (`Ctrl+O`).
+  On KDE Konsole, select **Paste Location** if prompted. Terminals that don't forward
+  file drops can use Browse instead. Plain, shell-escaped and local file URI paths work.
+- **Preview split** shows the clip plan without encoding. **Start split** is the only
+  control that starts a new single-video split. Multi-drop or **Add to batch** collects
+  up to 100 local files. **Review batch** checks the selected list, not each video's encoding plan.
+- Watch the active phase, attempt, clip progress, reported FFmpeg speed and ETA, and
+  live output. One operation runs at a time; batch advances one video at a time.
+- **Pause** finishes the active clip for a single split or resume. **Stop** (`Ctrl+X`)
+  gives the job up to 10 seconds to stop cleanly before forcing it to exit.
+  **Jobs** loads a recorded job so you can resume, retry failed/review clips,
+  deep-verify, or view a redacted report even if the original video was moved.
+  Queue priorities,
+  rebuilding damaged databases, and benchmark commands remain CLI-only.
+
 ### Shell completion and man page
 
 Install completion for your active shell via Typer:
