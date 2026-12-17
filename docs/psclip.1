@@ -47,6 +47,17 @@ Decode the entire input stream before reporting to catch mid-file corruption or 
 .TP
 .B \-\-help
 Show command help and exit.
+.SS tui
+.B psclip tui
+[\fIVIDEO\fR]
+.PP
+Launch the optional Textual workspace. Drop local files into the Video field
+or use Browse. Preview a split, then start it explicitly. The workspace can
+track a batch, show job history, pause or stop the active split, resume,
+retry, deeply verify, and view a redacted report.
+.TP
+.B \-\-help
+Show command help and exit.
 .SS split
 .B psclip split
 [\fIOPTIONS\fR] \fIINPUT_PATH\fR
@@ -180,6 +191,9 @@ Output directory of the job to resume (default: \fI./<video_name>/\fR).
 .B \-\-deep\-verify
 Run a full decode pass on already-completed clips before resuming remaining work.
 .TP
+.B \-\-json\-progress
+Emit live progress events for the terminal interface.
+.TP
 .B \-\-help
 Show command help and exit.
 .SS retry
@@ -199,6 +213,9 @@ Re-run clips in a \fBNEEDS_REVIEW\fR state.
 .TP
 .B \-\-profile \fISTR\fR
 Encoding profile to use for re-encode: \fBfast\fR, \fBbalanced\fR, or \fBbest\fR. Default: \fBbalanced\fR.
+.TP
+.B \-\-json\-progress
+Emit live progress events for the terminal interface.
 .TP
 .B \-\-help
 Show command help and exit.
@@ -236,6 +253,9 @@ Run a full decode pass on every completed clip.
 .TP
 .B \-\-rebuild
 Rebuild a damaged database from \fImanifest.json\fR and on-disk files.
+.TP
+.B \-\-json\-progress
+Emit live progress events for the terminal interface.
 .TP
 .B \-\-help
 Show command help and exit.
