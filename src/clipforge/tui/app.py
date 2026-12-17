@@ -25,6 +25,7 @@ from textual.widgets import Button, Footer, Header, Input, Label, ProgressBar, R
 
 from clipforge import __version__
 from clipforge.cli.exit_codes import ExitCode
+from clipforge.tui.exports import ClipExports
 from clipforge.tui.files import FilePicker, VideoInput, source_path
 from clipforge.tui.history import JobHistory
 
@@ -218,6 +219,7 @@ class ClipForgeTUI(App[None]):
                 yield Button("Stop", variant="error", id="stop", disabled=True)
             with Horizontal(id="tools"):
                 yield Button("Jobs", id="history")
+                yield Button("GIF / Stickers", id="exports")
                 yield Button("Resume", id="resume")
                 yield Button("Retry", id="retry")
                 yield Button("Verify", id="verify")
@@ -281,7 +283,7 @@ class ClipForgeTUI(App[None]):
             or self.pause_requested
             or self.interrupt_requested
         )
-        for name in ("add", "history", "resume", "retry", "verify", "report"):
+        for name in ("add", "history", "exports", "resume", "retry", "verify", "report"):
             self.query_one(f"#{name}", Button).disabled = busy
 
     @on(Input.Changed)
@@ -341,6 +343,13 @@ class ClipForgeTUI(App[None]):
         if command == "history":
             self._set_busy(True)
             self._history()
+            return
+        if command == "exports":
+            folder = self.query_one("#output", Input).value.strip()
+            if not folder:
+                self._state("Open Jobs and select a saved job first.")
+                return
+            self.push_screen(ClipExports(Path(folder)))
             return
         if command == "add":
             try:
@@ -456,7 +465,9 @@ class ClipForgeTUI(App[None]):
                     self._batch_selection(())
                     self.query_one("#source", Input).value = str(item[1])
                     self.query_one("#output", Input).value = str(item[2])
-                    self._state("Job loaded. Choose Resume, Retry, Verify or Report.")
+                    self._state(
+                        "Job loaded. Choose GIF / Stickers, Resume, Retry, Verify or Report."
+                    )
 
             self._state(f"{len(jobs)} recorded job(s)")
             self._set_busy(False)
@@ -513,7 +524,7 @@ class ClipForgeTUI(App[None]):
         self.push_screen(FilePicker(folder), selected)
 
     def action_safe_quit(self) -> None:
-        if self.busy:
+        if self.busy or (isinstance(self.screen, ClipExports) and self.screen.running):
             self.notify("Use Stop or wait for the active operation to finish.", severity="warning")
         else:
             self.exit()
