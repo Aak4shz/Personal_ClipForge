@@ -440,6 +440,25 @@ The workspace shows the active phase, attempt, clip progress, encoding speed, ET
 completed, failed, and review counts. If FFmpeg or FFprobe is missing, the workspace
 shows what to install.
 
+### GIF and WhatsApp sticker exports
+
+Open **Jobs**, choose a saved job, then **GIF / Stickers**. Select completed clips
+with Space and use the format button to cycle through **GIF**, **Sticker**, and
+**Both**. Enter a range relative to each clip (stickers require at most 10 seconds),
+review it, then confirm conversion. The preview buttons use `ffplay` and need a
+graphical display.
+
+Exports are written to `gifs/` and `stickers/` beside the clips. Choose keep,
+replace, or copy for existing files. **Stop** (or Ctrl+X) preserves completed
+exports; **Retry unsuccessful** uses the saved `exports.json` queue, including
+after reopening the job. Original videos and split counts are unchanged.
+
+Sticker export requires FFmpeg's `libwebp_anim` encoder. Exported WebP files are
+validated for animation, dimensions, timings, and the 512,000-byte limit. Busy
+footage may require selecting a shorter range. Add the assets on your phone
+through a compatible animated sticker pack importer; exporting does not install
+a pack into WhatsApp. Phone-side sharing/import is a separate manual check.
+
 ## Configuration
 
 One YAML file at `~/.config/clipforge/config.yaml`, validated with pydantic. Workspace inputs override the corresponding config settings. Config values override built-in defaults.
