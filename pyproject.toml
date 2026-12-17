@@ -37,6 +37,7 @@ Repository = "https://github.com/Aak4shz/Personal_ClipForge"
 Issues = "https://github.com/Aak4shz/Personal_ClipForge/issues"
 
 [project.optional-dependencies]
+tui = ["textual>=8,<9"]
 dev = [
     "pytest>=8.0",
     "mypy>=1.10",
