@@ -90,6 +90,10 @@ def run(
             help="Rebuild a damaged database from the manifest and on-disk files.",
         ),
     ] = False,
+    json_progress: Annotated[
+        bool,
+        typer.Option("--json-progress", help="Emit machine-readable clip progress."),
+    ] = False,
 ) -> None:
     """Verify a finished job against manifest, database, and disk reality."""
     console = Console()
@@ -136,7 +140,7 @@ def run(
                 fix="use verify --rebuild if the output folder has a manifest",
             )
 
-        if _compare(console, db_path, found[0], job, manifest, out_dir, deep):
+        if _compare(console, db_path, found[0], job, manifest, out_dir, deep, json_progress):
             console.print("[bold red]Verify found mismatches.[/bold red]")
             raise typer.Exit(code=ExitCode.COMPLETED_WITH_ISSUES.value)
 
@@ -204,6 +208,7 @@ def _compare(
     manifest: dict[str, object] | None,
     out_dir: Path,
     deep: bool,
+    json_progress: bool = False,
 ) -> bool:
     try:
         manifest_rows = manifest_clips(manifest)
@@ -237,7 +242,19 @@ def _compare(
     table.add_column("clip")
     table.add_column("match")
     table.add_column("details")
-    for index in sorted(db_rows.keys() | manifest_rows.keys() | files.keys()):
+    indices = sorted(db_rows.keys() | manifest_rows.keys() | files.keys())
+    for position, index in enumerate(indices, 1):
+        if json_progress:
+            typer.echo(
+                json.dumps(
+                    {
+                        "event": "verify_clip",
+                        "index": index,
+                        "position": position - 1,
+                        "total": len(indices),
+                    }
+                )
+            )
         db_row = db_rows.get(index)
         manifest_row = manifest_rows.get(index)
         reasons: list[str] = []
@@ -267,10 +284,26 @@ def _compare(
             elif index in files:
                 reasons.append(f"unexpected published file with state {db_row['state']}")
         mismatch |= bool(reasons)
-        table.add_row(
-            f"{index:0{width}d}", "[red]MISMATCH" if reasons else "[green]OK", "; ".join(reasons)
-        )
-    console.print(table)
+        if json_progress:
+            typer.echo(
+                json.dumps(
+                    {
+                        "event": "verify_result",
+                        "index": index,
+                        "position": position,
+                        "total": len(indices),
+                        "issues": reasons,
+                    }
+                )
+            )
+        else:
+            table.add_row(
+                f"{index:0{width}d}",
+                "[red]MISMATCH" if reasons else "[green]OK",
+                "; ".join(reasons),
+            )
+    if not json_progress:
+        console.print(table)
     return mismatch
 
 
