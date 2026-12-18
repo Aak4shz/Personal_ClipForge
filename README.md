@@ -557,6 +557,8 @@ Hardware acceleration is off by default. Hardware VP9 encoders usually trade qua
 ```
 
 Use **Jobs → Report** to view a redacted summary without local paths or diagnostic text.
+The internal `report --export` command creates a fresh file. Use
+`--replace-export` to replace an existing ClipForge report.
 
 `report.json`, written when the job ends:
 
@@ -591,6 +593,8 @@ The recovery action tells you which workspace button to use.
 - Subprocesses run from argument lists only; no shell interpolation anywhere.
 - Output paths are confined to the chosen output folder; traversal is blocked.
 - Database and logs carry user-only permissions (0600 files, 0700 directories).
+- Split clips omit source tags and chapters. Keep job folders under your control
+  and use OS-level isolation for untrusted media.
 
 ## Project layout
 
