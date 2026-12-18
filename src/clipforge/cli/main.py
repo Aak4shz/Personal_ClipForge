@@ -30,6 +30,7 @@ from clipforge.cli.commands import (
     retry,
     split,
     status,
+    tui,
     verify,
 )
 from clipforge.cli.exit_codes import ExitCode
@@ -113,6 +114,8 @@ app.command(
     help="Measure profiles and thread counts on this machine.",
 )(_wrap_command(benchmark.run))
 app.command("clean", help="Preview or remove orphan encoding files.")(_wrap_command(clean.run))
+
+app.command("tui", help="Open the interactive video workspace.")(_wrap_command(tui.run))
 
 # Uncaught per-clip outcomes mean the run ended with issues, not that it crashed
 _EXIT_CODES: tuple[tuple[type[ClipForgeError], int], ...] = (
