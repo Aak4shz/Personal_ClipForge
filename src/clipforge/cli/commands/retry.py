@@ -6,6 +6,7 @@ unfinished work is re-encoded. Completed clips stay untouched (RULE-66).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -24,6 +25,7 @@ from clipforge.manager.recovery import (
     validate_saved_boundaries,
 )
 from clipforge.manager.scheduler import ClipResult, run_job
+from clipforge.monitoring.dashboard import Dashboard
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
 from clipforge.reporting.summary import render_terminal_summary
@@ -97,6 +99,10 @@ def run(
             help="Encoding profile to use for re-encode (fast, balanced, best).",
         ),
     ] = "balanced",
+    json_progress: Annotated[
+        bool,
+        typer.Option("--json-progress", help="Emit machine-readable clip progress."),
+    ] = False,
 ) -> None:
     """Re-run failed or review clips; completed clips stay untouched."""
     console = Console()
@@ -201,10 +207,30 @@ def run(
             f"in [green]{out_dir}[/green] — {len(selected)} clip(s) re-queued"
         )
 
+        dashboard = Dashboard(
+            console,
+            plan.clip_count,
+            enabled=json_progress,
+            json_progress=True,
+            clip_duration_seconds=plan.clip_duration_us / 1_000_000,
+        )
+        dashboard.start()
+
         def _on_clip_start(idx: int, total: int) -> None:
+            if json_progress:
+                dashboard.on_clip_start(idx, total)
+                return
             console.print(f"  Encoding clip {idx}/{total}...", end="\r")
 
         def _on_clip_done(res: ClipResult) -> None:
+            if json_progress:
+                dashboard.on_clip_done(
+                    res.index,
+                    res.state.value,
+                    res.size_bytes,
+                    res.error_message,
+                )
+                return
             if res.state == ClipState.COMPLETED:
                 size_mib = res.size_bytes / (1024 * 1024)
                 console.print(f"  [green]✓[/green] clip_{res.index:04d}.webm ({size_mib:.2f} MiB)")
@@ -221,19 +247,36 @@ def run(
             db_path=db_path,
             job_id=job_id,
             on_clip_start=_on_clip_start,
+            on_clip_progress=dashboard.on_clip_progress,
+            on_clip_phase=dashboard.on_clip_phase,
+            on_job_started=dashboard.on_job_started,
             on_clip_done=_on_clip_done,
         )
 
-        render_terminal_summary(
-            console,
-            input_path=input_path,
-            output_dir=out_dir,
-            state=job_res.state,
-            total_clips=job_res.total_clips,
-            completed_clips=job_res.completed_clips,
-            failed_clips=job_res.failed_clips,
-            review_clips=job_res.review_clips,
-        )
+        if json_progress:
+            typer.echo(
+                json.dumps(
+                    {
+                        "event": "end",
+                        "total_clips": job_res.total_clips,
+                        "completed": job_res.completed_clips,
+                        "failed": job_res.failed_clips,
+                        "review": job_res.review_clips,
+                        "state": job_res.state.value,
+                    }
+                )
+            )
+        else:
+            render_terminal_summary(
+                console,
+                input_path=input_path,
+                output_dir=out_dir,
+                state=job_res.state,
+                total_clips=job_res.total_clips,
+                completed_clips=job_res.completed_clips,
+                failed_clips=job_res.failed_clips,
+                review_clips=job_res.review_clips,
+            )
         if job_res.state == JobState.COMPLETED:
             raise typer.Exit(code=ExitCode.SUCCESS.value)
         elif job_res.state == JobState.COMPLETED_WITH_ISSUES:
