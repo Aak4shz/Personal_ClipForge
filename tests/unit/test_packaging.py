@@ -79,7 +79,7 @@ def test_m9_man_page_covers_all_commands_and_options() -> None:
 
     root_cmd = typer.main.get_command(app)
     commands = getattr(root_cmd, "commands", {})
-    assert len(commands) == 16
+    assert len(commands) == 17
 
     for opt in root_cmd.params:
         if getattr(opt, "param_type_name", None) == "option":
