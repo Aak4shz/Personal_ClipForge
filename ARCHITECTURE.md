@@ -245,7 +245,7 @@ The largest module and the only one that knows the whole job picture.
 | File | Responsibility |
 |---|---|
 | `paths.py` | XDG resolution, output containment checks, input/output overlap refusal, filename sanitization |
-| `hashing.py` | SHA-256 per clip; the input fingerprint (size plus SHA-256 of first, middle, last 1 MiB) |
+| `hashing.py` | Streaming SHA-256 for clips and new source fingerprints, with compatibility for older sampled fingerprints |
 | `atomic.py` | The fsync plus `os.replace()` pattern used by the manifest, the report, and every published clip |
 | `timeutil.py` | Microsecond arithmetic and human formatting |
 
@@ -647,15 +647,15 @@ CLI flags over config file over built-in defaults, validated by pydantic at load
 
 ### Atomicity pattern
 
-One helper (`utils/atomic.py`), three users: clip publish, manifest write, report write. Write to a temp name in the same directory, fsync, `os.replace()`. Nothing partial is ever visible under a real name.
+Clips, manifests, and reports use `utils/atomic.py`. ClipForge flushes and syncs a staged file before publishing it. A new output uses a no-clobber hard link. An authorized replacement uses `os.replace()`.
 
 ### Fingerprints
 
-The input fingerprint (size plus SHA-256 of the first, middle, and last 1 MiB) is cheap to compute and catches the realistic failure: the file changed, moved, or was re-downloaded between runs. It is what makes resume refuse safely instead of mixing clips from two different sources.
+New jobs record the source size and a streaming SHA-256 over the whole file. Older jobs retain their sampled fingerprint and verification behavior. Resuming a job or exporting from its original checks the recorded identity before reading media.
 
 ### Security posture
 
-No network at runtime, argument-list subprocesses only, output containment against path traversal, input treated as read-only, user-only permissions on the database and logs. The threat model is mundane and the defenses match: no injection surface, no data exfiltration path, no privilege escalation beyond the invoking user.
+ClipForge uses local media allowlists, argument-list subprocesses, bounded metadata parsing, and private database and log files. Keep job folders under the invoking user's control. Use filesystem and network isolation when processing untrusted media with native decoders.
 
 ## 15. Tech stack
 
@@ -704,7 +704,7 @@ No network at runtime, argument-list subprocesses only, output containment again
 
 | Not used | Why |
 |---|---|
-| NumPy, Pillow, OpenCV | No frame is ever processed in Python; the codec does the pixel work |
+| NumPy, OpenCV | FFmpeg processes frames. Pillow is used to verify the generated GIF and WebP animations. |
 | Torch or any ML runtime | No AI features; splitting is deterministic math |
 | Celery, Redis, a queue daemon | One process, one lock, SQLite-backed queue; daemons would multiply failure modes for a single-user CLI |
 | A GUI toolkit | CLI-first product; a GUI would be a separate application shell around the same core |
