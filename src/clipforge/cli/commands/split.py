@@ -525,9 +525,7 @@ def run(
                 )
                 fix = f"run `{command}`, or pass a different --output folder"
             else:
-                fix = (
-                    f"run `psclip status --job-id {dup_id}`, or pass a different --output folder"
-                )
+                fix = f"run `psclip status --job-id {dup_id}`, or pass a different --output folder"
             raise UsageError(
                 what=f"existing {dup_state} job {dup_id} for {input_path} -> {out_dir}",
                 meaning="a job already exists for this input and output folder",
@@ -570,8 +568,10 @@ def run(
         on_clip_start=dashboard.on_clip_start,
         on_clip_progress=dashboard.on_clip_progress,
         on_clip_done=_on_clip_done,
+        on_clip_phase=dashboard.on_clip_phase,
+        on_job_started=dashboard.on_job_started,
     )
-    dashboard.close()
+    dashboard.close(state=job_res.state.value)
 
     if json_output:
         summary = {
