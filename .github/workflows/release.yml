@@ -33,6 +33,7 @@ jobs:
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           python -m pip install --require-hashes -r requirements/build.txt
           python -m build --no-isolation
+          python scripts/normalize-sdist.py dist/*.tar.gz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: arch-package
@@ -66,4 +67,8 @@ jobs:
       - name: Create draft release with the attested assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes dist/*
+        run: |
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \
+            dist/*.whl dist/*.tar.gz dist/*.pkg.tar.zst dist/runtime.cdx.json \
+            dist/arch-media-packages.txt dist/SHA256SUMS
