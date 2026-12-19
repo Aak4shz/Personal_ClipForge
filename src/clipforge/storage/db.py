@@ -42,10 +42,17 @@ def _connect(db_path: Path, *, durable: bool = False) -> sqlite3.Connection:
                     continue
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise UsageError(what=f"expected a regular database file with one link: {path}")
+            if info.st_uid != os.geteuid():
+                raise UsageError(what=f"database file is owned by another user: {path}")
+            if info.st_mode & 0o077:
+                os.chmod(path, 0o600, follow_symlinks=False)
     except OSError as exc:
         raise UsageError(what=f"cannot prepare database: {db_path}", meaning=str(exc)) from exc
-    conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+    conn = sqlite3.connect(
+        db_path.absolute().as_uri() + "?mode=rw", uri=True, timeout=30.0, isolation_level=None
+    )
     try:
+        conn.execute("PRAGMA trusted_schema=OFF")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL" if durable else "PRAGMA synchronous=NORMAL")
