@@ -1,13 +1,13 @@
 # From video clips to WhatsApp GIFs and stickers
 
-Split the source videos first. Open the finished job, pick the clips worth sharing, and export each one as a GIF, an animated WhatsApp sticker, or both. **Saved clip** uses the verified WebM. Select **Source: Original (HQ)** to encode the same time range directly from the original video. Review shows the original path before conversion. The path must still point to a local file that matches the job’s stored fingerprint. For files over 3 MiB the fingerprint samples three parts of the file. If the original is unavailable or changed, select **Saved clip** to export the verified WebM.
+Split the source videos first. Open the finished job, pick the clips worth sharing, and export each one as a GIF, an animated WhatsApp sticker, or both. **Saved clip** uses the verified WebM. Select **Source: Original (HQ)** to encode the same time range directly from the original video. Review shows the original path before conversion. New jobs record a SHA-256 digest of the entire source. Older jobs can use a sampled fingerprint. If the original is unavailable or changed, select **Saved clip** to export the verified WebM.
 
 ## How it works in the terminal
 
 1. Open ClipForge, choose one or more videos, and split them into clips. Start with the usual 10-second duration. People who already have a finished job can start from **Jobs**.
 2. Open the job and choose **GIF / Stickers**. Select finished clips with Space. The list shows where each clip starts in the original, and the Start and End fields are relative to each clip.
 3. Choose **GIF**, **WhatsApp Sticker**, or **Both**, then review and confirm. For stickers, select at most 10 seconds.
-4. The result shows the file path, source mode, decoded dimensions, average FPS, duration, byte size, and palette or WebP quality setting. Use **Retry unsuccessful** to rerun a failed or stopped export.
+4. The result shows the file path, source mode, decoded dimensions, average FPS, duration, byte size, and palette or WebP quality setting. Use **Retry unsuccessful** to rerun a failed or stopped export. When retrying Original (HQ) or Replace, review and confirm the saved choices.
 
 ```mermaid
 flowchart TD
