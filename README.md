@@ -11,7 +11,7 @@
 
 </div>
 
-> **[Stable release v2.0.0](https://github.com/Aak4shz/Personal_ClipForge/releases/tag/v2.0.0).** Use `psclip` for all 16 CLI commands. See [CHANGELOG.md](CHANGELOG.md), [Phases.md](Phases.md), and the [`psclip` man page](docs/psclip.1).
+> **[Stable release v2.0.0](https://github.com/Aak4shz/Personal_ClipForge/releases/tag/v2.0.0).** This checkout prepares v2.1.0, which adds `psclip tui`. See [CHANGELOG.md](CHANGELOG.md) and the [`psclip` man page](docs/psclip.1).
 
 ---
 
@@ -104,19 +104,20 @@ Rebuild after an Arch Python minor upgrade, such as 3.14 to 3.15. The package in
 
 Pushing a version tag runs CI and prepares a draft GitHub release for review. The wheel, source distribution, and Arch package are built from the tagged commit. The standalone Arch recipe on `main` has its own pinned stable source and checksum.
 
-Download the assets and `SHA256SUMS` from the same release. Check them with `sha256sum -c SHA256SUMS`. Use `gh attestation verify <asset> --repo Aak4shz/Personal_ClipForge` to check each asset's GitHub build provenance. The release also includes the tested Python runtime SBOM and the Arch FFmpeg, VP9, and Opus package versions.
+Download the assets and `SHA256SUMS` from the same release. Check them with `sha256sum -c SHA256SUMS`. Use `gh attestation verify <asset> --repo Aak4shz/Personal_ClipForge` to check each asset's GitHub build provenance. Starting with v2.1.0, the Python runtime SBOM includes the optional TUI dependencies. Releases also record the Arch FFmpeg, VP9, and Opus package versions.
 
 ### Interactive terminal workspace (TUI)
 
-Install the optional dependency in a virtual environment:
+Install the v2.1.0 wheel with the `tui` extra in a virtual environment. Run this from the directory containing the wheel.
 
 ```bash
 python -m venv .venv
-.venv/bin/python -m pip install '.[tui]'
+.venv/bin/python -m pip install './personal_clipforge-2.1.0-py3-none-any.whl[tui]'
 .venv/bin/psclip tui
 ```
 
-This does not replace your system `psclip`. It reads the same XDG configuration and job database.
+To install from this checkout, use `.[tui]` in place of the wheel filename.
+The virtual environment has its own `psclip` and uses the usual XDG configuration and job database.
 FFmpeg and FFprobe still come from your distribution.
 
 - Drop a file into the focused **Video File** field, or use **Browse** (`Ctrl+O`).
@@ -736,7 +737,7 @@ ClipForge/
 
 ## Testing approach
 
-CI tests Python 3.11 against the direct dependency floors and Python 3.12–3.14 against the hash-pinned runtime lock. To refresh the locks, run `uv pip compile --universal --python-version 3.11 --generate-hashes pyproject.toml -o requirements/runtime.txt` and the same command with `requirements/build.in` as input and `requirements/build.txt` as output. CI audits both locks and the minimum runtime resolution with `pip-audit`. The Arch job separately records the distribution media package versions and exercises an installed package.
+CI tests Python 3.11 against the direct dependency floors and Python 3.12–3.14 against the hash-pinned runtime lock, which includes the TUI extra. To refresh the runtime lock, run `uv pip compile --extra tui --universal --python-version 3.11 --generate-hashes --no-header --no-annotate pyproject.toml -o requirements/runtime.txt`. To refresh the build lock, omit `--extra tui` and use `requirements/build.in` as input and `requirements/build.txt` as output. CI audits both locks and the minimum runtime resolution with `pip-audit`. The Arch job records the distribution media package versions and exercises an installed package.
 
 Test videos are generated with FFmpeg's synthetic sources, so the repo never carries large media files. Fixtures cover plain 1080p30, a noise-stressed worst case for size, truncated and mid-file-corrupt files, VFR, rotated phone video, HDR, and multichannel audio.
 
