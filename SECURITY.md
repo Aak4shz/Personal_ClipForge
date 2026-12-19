@@ -15,3 +15,16 @@ If the private form is unavailable, contact the maintainer through their GitHub 
 Security fixes target the latest release. ClipForge runs FFmpeg on the local
 machine. Keep FFmpeg and its codecs updated through your distribution. Use
 OS-level isolation with limited filesystem access for untrusted media.
+
+Use a job folder that other users cannot write to. ClipForge verifies media and
+metadata from those folders, and its process limits reduce resource use. The
+decoder subprocess still runs with your account's permissions.
+
+The dependency audit currently reports Pillow 13.0.0 under CVE-2026-137940.
+The affected ImageMath arithmetic has no call site in ClipForge. The export
+validator uses Pillow to decode GIF and WebP only. Keep the audit enabled and
+use an official patched release when available.
+[Official advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+
+Reports and job records can include paths. Use **Jobs → Report** for a redacted
+copy suitable for sharing.
