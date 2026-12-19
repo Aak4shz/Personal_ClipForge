@@ -54,8 +54,8 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install --require-hashes -r requirements/build.txt
-      - name: Audit locked runtime dependencies and write the SBOM
-        run: pip-audit --strict --no-deps -r requirements/runtime.txt -f cyclonedx-json -o runtime.cdx.json
+      - name: Audit locked CLI and TUI dependencies and write the SBOM
+        run: pip-audit --strict --require-hashes -r requirements/runtime.txt -f cyclonedx-json -o runtime.cdx.json
       - run: pip-audit --strict --no-deps -r requirements/build.txt
       - name: Audit minimum runtime dependencies
         run: |
