@@ -2,6 +2,12 @@
 
 All notable changes to ClipForge live here.
 
+## [2.1.0]
+
+- Added `psclip tui` as an optional terminal workspace for selecting files, previewing splits, running batches, and reopening recorded jobs. Install the `tui` extra to use it.
+- Expanded `--json-progress` with job and clip phases and batch outcomes. Resume, retry, and verify now support JSON progress.
+- The release dependency audit and SBOM include the optional TUI stack.
+
 ## [2.0.0] - 2026-12-16
 
 - New builds install Personal ClipForge as the `personal-clipforge` package and expose the `psclip` command, man page, and shell completions.
