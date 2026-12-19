@@ -56,7 +56,7 @@ def test_stop_times_out_and_cleans_up_detached_child(
             app._begin()
             worker = app._run(Job(tmp_path / "input", tmp_path, None), "split", ())
             async with asyncio.timeout(3):
-                while not ready.is_file() or not ready.read_text():
+                while app.active_process is None or not ready.is_file() or not ready.read_text():
                     await asyncio.sleep(0.01)
             process = app.active_process
             assert process is not None
