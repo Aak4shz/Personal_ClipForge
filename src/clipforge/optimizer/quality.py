@@ -18,6 +18,7 @@ from clipforge.core.config import QualityConfig
 from clipforge.core.errors import DependencyError
 from clipforge.encoding.verify import ClipVerification, verify_clip
 from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
+from clipforge.utils.subprocesses import run_bounded
 from clipforge.utils.timeutil import format_microseconds
 
 # Tier 0 aliases (FR-OPT-08)
@@ -34,7 +35,13 @@ class Runner(Protocol):
 def default_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Run FFmpeg subprocess with argument list and no shell (RULE-05)."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, check=False, timeout=300)
+        result = run_bounded(argv, timeout=300)
+        return subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            result.stdout.decode(errors="replace"),
+            result.stderr.decode(errors="replace"),
+        )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("quality check timed out after 300 seconds") from exc
 
