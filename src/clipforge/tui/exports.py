@@ -180,6 +180,23 @@ class ClipExports(ModalScreen[None]):
     def changed(self) -> None:
         self.pending = None
         self.query_one("#export-run", Button).label = "Review conversion"
+        self.query_one("#export-retry", Button).label = "Retry unsuccessful"
+
+    def review(self, requests: list[dict[str, Any]], button: Button, label: str) -> None:
+        self.changed()
+        self.pending = requests
+        ranges = [
+            f"#{r['index']} {r['kind']} {r['start']} to {r['end']}s · "
+            f"{r.get('policy', 'keep')} · "
+            + (
+                f"Original (HQ) · {self.original_path}"
+                if r.get("source_mode") == "original"
+                else "Saved clip"
+            )
+            for r in requests
+        ]
+        self.status("\n".join(["Review these ranges", *ranges]))
+        button.label = label
 
     @on(Button.Pressed)
     async def pressed(self, event: Button.Pressed) -> None:
@@ -226,26 +243,28 @@ class ClipExports(ModalScreen[None]):
                 requests = [v for v in records.values() if v.get("state") != "complete"]
                 if not requests:
                     raise ValueError("No unsuccessful exports to retry.")
-                self.start(requests)
+                for request in requests:
+                    if request.get("source_mode") == "original":
+                        if (
+                            not self.original_path
+                            or request.get("source_path", self.original_path) != self.original_path
+                        ):
+                            raise ValueError("Recorded original changed. Review a new export.")
+                        request["source_path"] = self.original_path
+                needs_review = any(
+                    r.get("source_mode") == "original" or r.get("policy") == "replace"
+                    for r in requests
+                )
+                if not needs_review or requests == self.pending:
+                    self.start(requests)
+                else:
+                    self.review(requests, event.button, "Confirm retry")
             elif name == "export-run":
                 requests = self.requests()
                 if requests == self.pending:
                     self.start(requests)
                 else:
-                    self.pending = requests
-                    self.status(
-                        "Review these ranges\n"
-                        + "\n".join(
-                            f"#{r['index']} {r['kind']} {r['start']:g} to {r['end']:g}s"
-                            for r in requests
-                        )
-                        + (
-                            f"\nOriginal (HQ) · {self.original_path}"
-                            if self.source_mode == "original"
-                            else "\nSource · Saved clip"
-                        )
-                    )
-                    event.button.label = "Confirm conversion"
+                    self.review(requests, event.button, "Confirm conversion")
         except (ClipForgeError, ValueError, OSError, KeyError, TypeError) as error:
             self.status(str(error))
 
