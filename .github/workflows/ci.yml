@@ -32,13 +32,13 @@ jobs:
         if: matrix.python == '3.11'
         run: |
           python scripts/runtime-floors.py > "$RUNNER_TEMP/runtime-floors.txt"
-          python -m pip install -c "$RUNNER_TEMP/runtime-floors.txt" '.[dev,tui]'
+          python -m pip install -c "$RUNNER_TEMP/runtime-floors.txt" '.[dev]'
       - name: Test with the locked runtime
         if: matrix.python != '3.11'
         run: |
           python -m pip install --require-hashes -r requirements/runtime.txt
           python -m pip freeze > "$RUNNER_TEMP/runtime-constraints.txt"
-          python -m pip install -c "$RUNNER_TEMP/runtime-constraints.txt" '.[dev,tui]'
+          python -m pip install -c "$RUNNER_TEMP/runtime-constraints.txt" '.[dev]'
       - run: python -m pip check
       - run: python -m pytest
       - run: python -m ruff check .
@@ -54,7 +54,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install --require-hashes -r requirements/build.txt
-      - name: Audit locked CLI and TUI dependencies and write the SBOM
+      - name: Audit locked runtime dependencies and write the SBOM
         run: pip-audit --strict --require-hashes -r requirements/runtime.txt -f cyclonedx-json -o runtime.cdx.json
       - run: pip-audit --strict --no-deps -r requirements/build.txt
       - name: Audit minimum runtime dependencies
@@ -78,7 +78,7 @@ jobs:
       - name: Install Arch build dependencies
         run: |
           pacman -Syu --noconfirm --needed git ffmpeg python-psutil python-pydantic python-rich \
-            python-typer python-yaml python-build python-installer python-setuptools python-wheel
+            python-typer python-yaml python-textual python-build python-installer python-setuptools python-wheel
           useradd -m clipforge-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +89,7 @@ jobs:
           runuser -u clipforge-build -- bash scripts/build-arch-package.sh dist
           pacman -U --noconfirm dist/personal-clipforge-*-any.pkg.tar.zst
           pacman -Q ffmpeg libvpx opus > dist/arch-media-packages.txt
-      - name: Smoke-test the installed CLI
+      - name: Smoke-test the installed workspace
         run: |
           work=$(mktemp -d)
           chown clipforge-build "$work"
@@ -97,10 +97,13 @@ jobs:
             cd "$1"
             export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data" XDG_STATE_HOME="$PWD/state"
             psclip --version
+            psclip --help
+            if psclip split; then exit 1; else test "$?" -eq 2; fi
+            python -c "from clipforge.tui.app import ClipForgeTUI"
             ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=duration=2:size=160x120 \
               -f lavfi -i sine=duration=2 -c:v libx264 -c:a aac input.mp4
-            psclip split input.mp4 --output clips --duration 2 --profile fast --quality-metric none --no-dashboard
-            psclip verify input.mp4 --output clips --deep
+            python -c "from clipforge.cli.main import run; run()" split input.mp4 --output clips --duration 2 --profile fast --quality-metric none --no-dashboard
+            python -c "from clipforge.cli.main import run; run()" verify input.mp4 --output clips --deep
           ' bash "$work"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
