@@ -4,9 +4,9 @@ All notable changes to ClipForge live here.
 
 ## [2.1.0]
 
-- Added `psclip tui` as an optional terminal workspace for selecting files, previewing splits, running batches, and reopening recorded jobs. Install the `tui` extra to use it.
-- Expanded `--json-progress` with job and clip phases and batch outcomes. Resume, retry, and verify now support JSON progress.
-- The release dependency audit and SBOM include the optional TUI stack.
+- `psclip` opens the terminal workspace for choosing files, previewing splits, running batches, and reopening saved jobs. The workspace is included in the standard install.
+- The workspace replaces the public subcommands from v2.0.0. Open **Jobs** to resume, retry, verify, or view a report.
+- The release dependency audit and SBOM cover the workspace and its runtime dependencies.
 
 ## [2.0.0] - 2026-12-16
 
