@@ -1,5 +1,7 @@
 # ClipForge — The Story, The Why, and Everything Under the Hood
 
+> Historical design notes. See the [main README](README.md#installation) for current installation and usage.
+
 > **A personal project born from real frustration. This document tells the story in plain English — no corporate speak, no fluff.**
 
 ---
