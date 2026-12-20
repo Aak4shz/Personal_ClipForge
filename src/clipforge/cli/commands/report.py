@@ -16,7 +16,7 @@ from clipforge.cli.options import load_cli_config
 from clipforge.core.constants import ExitCode, JobState
 from clipforge.core.errors import UsageError
 from clipforge.reporting.report import (
-    _recovery_command,
+    _recovery_action,
     build_job_report,
     read_report,
     redact_report,
@@ -48,7 +48,7 @@ def _load_or_build_report(
     if output is not None and job_id is None and input_path is None:
         disk_report = read_report(output)
         if disk_report is not None:
-            return {**disk_report, "recovery_command": None}
+            return {**disk_report, "recovery_command": None, "recovery_action": None}
 
     db_path = _open_db()
     job: dict[str, object] | None = None
@@ -62,13 +62,13 @@ def _load_or_build_report(
         else:
             disk_report = read_report(out_dir)
             if disk_report is not None:
-                return {**disk_report, "recovery_command": None}
+                return {**disk_report, "recovery_command": None, "recovery_action": None}
 
     if job is None:
         raise UsageError(
             what="no job found for report",
             meaning="pass an input path, --output folder with report.json, or --job-id",
-            fix="run `psclip status` to see recorded job ids",
+            fix="open Jobs to see your saved jobs",
         )
 
     out_dir = Path(cast(str, job["output_dir"]))
@@ -91,7 +91,8 @@ def _load_or_build_report(
         ):
             return {
                 **disk_report,
-                "recovery_command": _recovery_command(source, out_dir, state, failed, review),
+                "recovery_command": None,
+                "recovery_action": _recovery_action(state, failed, review),
             }
 
     resolved_id = cast(int, job["id"])
@@ -211,8 +212,8 @@ def run(
             )
         console.print(f_table)
 
-    if report.get("recovery_command"):
-        console.print("next:", _plain_text(report["recovery_command"]))
+    if report.get("recovery_action"):
+        console.print("next:", _plain_text(report["recovery_action"]))
     if export_path is not None:
         console.print("Exported report:", _plain_text(export_path))
     raise typer.Exit(code=ExitCode.SUCCESS.value)
