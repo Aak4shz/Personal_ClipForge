@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the checked-out commit using the stable Arch recipe's build steps.
+# Package the checked-out commit using the Arch release recipe.
 set -euo pipefail
 
 destination=$(realpath -m -- "${1:?Pass a package destination directory}")
