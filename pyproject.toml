@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "personal-clipforge"
 dynamic = ["version"]
-description = "Offline CLI that splits local videos into verified 10-second WebM clips, each under a hard 4 MiB ceiling"
+description = "Offline terminal workspace that splits local videos into verified WebM clips under a hard 4 MiB ceiling"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
@@ -29,6 +29,7 @@ dependencies = [
     "pyyaml>=6.0.3",
     "rich>=15.0.0",
     "psutil>=7.2.2",
+    "textual>=8,<9",
 ]
 
 [project.urls]
@@ -37,7 +38,6 @@ Repository = "https://github.com/Aak4shz/Personal_ClipForge"
 Issues = "https://github.com/Aak4shz/Personal_ClipForge/issues"
 
 [project.optional-dependencies]
-tui = ["textual>=8,<9"]
 dev = [
     "pytest>=8.0",
     "mypy>=1.10",
@@ -46,7 +46,7 @@ dev = [
 ]
 
 [project.scripts]
-psclip = "clipforge.cli.main:run"
+psclip = "clipforge.tui.launcher:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
