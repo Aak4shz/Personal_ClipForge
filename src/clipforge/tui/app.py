@@ -14,8 +14,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from tempfile import mkstemp
 from typing import Any, ClassVar
+from uuid import uuid4
 
 import psutil  # type: ignore[import-untyped]
 from rich.text import Text
@@ -1191,7 +1191,6 @@ class ClipForgeTUI(App[None]):
         self._state(f"Starting {command}…")
         self._write_log(f"{command.title()} · output: {job.output}")
         export: Path | None = None
-        keep_export = False
 
         async def read(process: asyncio.subprocess.Process) -> None:
             self._track_process(process)
@@ -1225,9 +1224,7 @@ class ClipForgeTUI(App[None]):
 
         try:
             if command == "report":
-                fd, name = mkstemp(prefix="report-redacted-", suffix=".json", dir=job.output)
-                os.close(fd)
-                export = Path(name)
+                export = job.output / f"report-redacted-{uuid4().hex}.json"
                 args = (*args, "--export", str(export))
             code = await _run_cli(args, read)
             if command == "verify":
@@ -1259,7 +1256,6 @@ class ClipForgeTUI(App[None]):
                     self._live("✓ Split complete")
                     self._stage(3)
                 elif command == "report":
-                    keep_export = True
                     self._state(f"Redacted job report saved to {export}")
                 elif command == "split":
                     self._state("Encoding ended without a completion update. Check the log.")
@@ -1278,9 +1274,6 @@ class ClipForgeTUI(App[None]):
             self._state(f"Could not run {command}. See the log.")
             self._write_log(str(error))
         finally:
-            if export is not None and not keep_export:
-                with suppress(OSError):
-                    export.unlink(missing_ok=True)
             self._finish_cli()
 
     def _finish_verification(self, code: int) -> None:
