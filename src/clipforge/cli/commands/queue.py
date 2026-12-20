@@ -114,7 +114,7 @@ def run(
             raise UsageError(
                 what=f"cannot pause job {job_id} in state {state}",
                 meaning="terminal jobs cannot be paused",
-                fix="start a new job, or use `psclip retry` for failed clips",
+                fix="start a new job, or open Jobs and choose Retry for failed clips",
             )
         if state not in _PAUSABLE_STATES:
             raise UsageError(
