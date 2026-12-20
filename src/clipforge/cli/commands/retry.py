@@ -138,7 +138,7 @@ def run(
             raise UsageError(
                 what=f"no job to retry for {input_path} -> {out_dir}",
                 meaning="no clipforge job row exists for this input and output folder",
-                fix="run `psclip split <input> --output <out_dir>` first to create a job",
+                fix="open Jobs and choose the saved job with the matching output folder",
             )
         job_id, state = found
 
@@ -165,7 +165,7 @@ def run(
             raise UsageError(
                 what="input file changed since the job was created",
                 meaning="the stored fingerprint does not match the current input file",
-                fix="re-run `psclip split` on the current input, or point "
+                fix="start a new split on the current input, or point "
                 "--output at a different folder",
             )
 
@@ -269,7 +269,6 @@ def run(
         else:
             render_terminal_summary(
                 console,
-                input_path=input_path,
                 output_dir=out_dir,
                 state=job_res.state,
                 total_clips=job_res.total_clips,
