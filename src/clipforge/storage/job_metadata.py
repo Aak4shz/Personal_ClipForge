@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import stat
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -21,6 +20,7 @@ from clipforge.core.config import (
 )
 from clipforge.core.constants import MAX_JOB_CLIPS, ClipState, JobState
 from clipforge.core.errors import UsageError
+from clipforge.utils.paths import open_regular_file
 
 METADATA_VERSION = 1
 MAX_METADATA_BYTES = 64 * 1024 * 1024
@@ -75,6 +75,7 @@ class _SnapshotRange(_Schema):
 class _Fingerprint(_Schema):
     size_bytes: _Int
     sha256: _Digest
+    algorithm: Literal["sha256"] | None = None
 
 
 class _Snapshot(_Schema):
@@ -158,24 +159,35 @@ def _parse_float(value: str) -> float:
     return number
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!a}")
+        result[key] = value
+    return result
+
+
+def read_bounded_json(path: Path, limit: int) -> object:
+    """Read portable JSON through one validated file descriptor."""
+    with open_regular_file(path) as stream:
+        if os.fstat(stream.fileno()).st_size > limit:
+            raise ValueError(f"expected a JSON file of at most {limit:,} bytes")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"expected a JSON file of at most {limit:,} bytes")
+    return json.loads(
+        raw, parse_float=_parse_float, parse_constant=_parse_float, object_pairs_hook=_unique_keys
+    )
+
+
 def read_job_metadata(path: Path, schema: type[BaseModel]) -> dict[str, Any] | None:
     """Return a validated JSON object, or None when the file does not exist."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        payload = read_bounded_json(path, MAX_METADATA_BYTES)
+        schema.model_validate(payload)
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise MetadataError(what=f"cannot open job metadata {path}", meaning=str(exc)) from exc
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_METADATA_BYTES:
-                raise ValueError("expected a regular JSON file of at most 64 MiB")
-            raw = stream.read(MAX_METADATA_BYTES + 1)
-        if len(raw) > MAX_METADATA_BYTES:
-            raise ValueError("metadata exceeds 64 MiB")
-        payload = json.loads(raw, parse_float=_parse_float, parse_constant=_parse_float)
-        schema.model_validate(payload)
     except ValidationError as exc:
         first = exc.errors(include_input=False, include_context=False, include_url=False)[0]
         raise MetadataError(
