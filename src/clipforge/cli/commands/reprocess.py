@@ -265,7 +265,6 @@ def run(
 
         render_terminal_summary(
             console,
-            input_path=input_path,
             output_dir=out_dir,
             state=job_res.state,
             total_clips=job_res.total_clips,
