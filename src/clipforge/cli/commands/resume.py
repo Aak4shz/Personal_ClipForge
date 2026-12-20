@@ -84,7 +84,7 @@ def run(
             raise UsageError(
                 what=f"no job to resume for {input_path} -> {out_dir}",
                 meaning="no clipforge job row exists for this input and output folder",
-                fix="run `psclip split <input> --output <out_dir>` first to create a job",
+                fix="open Jobs and choose the saved job with the matching output folder",
             )
         job_id, state = found
 
@@ -200,7 +200,6 @@ def run(
         else:
             render_terminal_summary(
                 console,
-                input_path=input_path,
                 output_dir=out_dir,
                 state=job_res.state,
                 total_clips=job_res.total_clips,
@@ -271,7 +270,7 @@ def _deep_verify_completed(out_dir: Path, clips: list[dict[str, object]]) -> Non
         raise UsageError(
             what="cannot deep verify completed clips",
             meaning=str(exc),
-            fix="restore manifest.json or resume without --deep-verify",
+            fix="restore manifest.json before verifying completed clips",
         ) from exc
     for clip in clips:
         if clip["state"] not in {ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value}:
