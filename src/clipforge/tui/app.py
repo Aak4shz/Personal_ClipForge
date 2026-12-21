@@ -1,4 +1,4 @@
-"""Single-video Textual front end. All media processing stays in the CLI."""
+"""Terminal workspace with media processing in a separate worker."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import os
+import shutil
 import signal
 import sys
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Resize
 from textual.widgets import Button, Footer, Header, Input, Label, ProgressBar, RichLog, Static
 
+from clipforge import __version__
 from clipforge.cli.exit_codes import ExitCode
 from clipforge.tui.files import FilePicker, VideoInput, source_path
 from clipforge.tui.history import JobHistory
@@ -135,7 +137,7 @@ def _preview_text(plan: dict[str, Any]) -> str:
 class ClipForgeTUI(App[None]):
     """Plan and monitor encoding jobs without blocking the UI."""
 
-    TITLE = "Personal ClipForge · v2.0.0"
+    TITLE = f"Personal ClipForge · v{__version__}"
     SUB_TITLE = "LIVE WORKSPACE"
     ENABLE_COMMAND_PALETTE = False
     BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
@@ -231,6 +233,9 @@ class ClipForgeTUI(App[None]):
 
     def on_mount(self) -> None:
         self.query_one("#source", Input).focus()
+        missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+        if missing:
+            self._state(f"Missing {', '.join(missing)}. Install FFmpeg and reopen ClipForge.")
 
     def on_resize(self, event: Resize) -> None:
         self.set_class(event.size.width < 60, "compact")
@@ -712,7 +717,7 @@ class ClipForgeTUI(App[None]):
                 elif command == "report":
                     self._state("Redacted job report is in the live log.")
                 elif command == "split":
-                    self._state("CLI exited without a matching completion event. Check the output.")
+                    self._state("Encoding ended without a completion update. Check the log.")
                 else:
                     self._state(f"{command.title()} finished. See the log.")
             else:
