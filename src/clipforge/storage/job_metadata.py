@@ -137,6 +137,7 @@ class ReportDocument(_JobMetadata):
     total_time_seconds: Annotated[float, Field(ge=0)]
     failures: list[_ClipStatus] = Field(max_length=MAX_JOB_CLIPS)
     recovery_command: str | None = None
+    recovery_action: str | None = None
 
     @model_validator(mode="after")
     def validate_counts(self) -> ReportDocument:
