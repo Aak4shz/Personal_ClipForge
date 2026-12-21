@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
+from typing import BinaryIO
 
 from clipforge.core.errors import UsageError
 
@@ -61,6 +62,10 @@ def open_private_file(path: str | Path, flags: int) -> int:
         try:
             info = os.fstat(fd)
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                if info.st_uid != os.geteuid():
+                    raise UsageError(what=f"file is owned by another user: {path}")
+                if info.st_mode & 0o077:
+                    os.fchmod(fd, 0o600)
                 return fd
             raise UsageError(what=f"expected a regular file with one link: {path}")
         except BaseException:
@@ -68,6 +73,18 @@ def open_private_file(path: str | Path, flags: int) -> int:
             raise
     except OSError as exc:
         raise UsageError(what=f"cannot open file: {path}", meaning=str(exc)) from exc
+
+
+def open_regular_file(path: Path) -> BinaryIO:
+    """Open a local regular file without following its final link or blocking on a FIFO."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"expected a regular file: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def ensure_contained_path(base_dir: Path, target: Path) -> Path:
@@ -98,6 +115,14 @@ def validate_output_dir(input_path: Path, output_dir: Path) -> None:
             what=f"output folder is inside input folder: {output_dir}",
             meaning="writing clips inside the scanned input directory would mix inputs and outputs",
             fix="choose an --output directory outside the input directory",
+        )
+    if in_res.is_relative_to(out_res / ".clipforge_tmp") or (
+        in_res.parent == out_res
+        and in_res.name in {"manifest.json", "report.json", "exports.json", ".clipforge.lock"}
+    ):
+        raise UsageError(
+            what=f"input overlaps an internal job path: {in_res}",
+            fix="choose a different output directory",
         )
     if in_res.is_file() and in_res.parent == out_res and in_res.suffix.lower() == ".webm":
         raise UsageError(
