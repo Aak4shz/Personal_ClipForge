@@ -93,7 +93,7 @@ def require_quality_support(metric: str, runner: Runner = default_runner) -> Non
         raise DependencyError(
             what=f"FFmpeg {effective_metric} filter lacks nearest timestamp synchronization",
             meaning="this build cannot reliably compare frames across container timestamps",
-            fix="install an FFmpeg build supporting ts_sync_mode=nearest and run psclip doctor",
+            fix="install an FFmpeg build supporting ts_sync_mode=nearest",
         )
 
 
