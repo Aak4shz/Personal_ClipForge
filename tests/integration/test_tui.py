@@ -12,14 +12,22 @@ from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 import pytest
-
-from clipforge.core.constants import MAX_CLIP_SIZE_BYTES
-
-pytest.importorskip("textual")
-
 from textual.widgets import Button, Input, Static
 
+from clipforge.core.constants import MAX_CLIP_SIZE_BYTES
 from clipforge.tui.app import ClipForgeTUI, Job
+
+
+def test_workspace_explains_missing_media_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "")
+
+    async def check() -> None:
+        app = ClipForgeTUI()
+        async with app.run_test():
+            state = str(app.query_one("#state", Static).render())
+            assert "Missing ffmpeg, ffprobe. Install FFmpeg and reopen ClipForge." in state
+
+    asyncio.run(check())
 
 
 def test_narrow_terminal_keeps_job_buttons_within_viewport() -> None:
