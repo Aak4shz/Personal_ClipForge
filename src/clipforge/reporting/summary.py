@@ -7,13 +7,12 @@ from pathlib import Path
 from rich.console import Console
 
 from clipforge.core.constants import JobState
-from clipforge.reporting.report import _recovery_command
+from clipforge.reporting.report import _recovery_action
 
 
 def render_terminal_summary(
     console: Console,
     *,
-    input_path: Path,
     output_dir: Path,
     state: JobState,
     total_clips: int,
@@ -21,7 +20,7 @@ def render_terminal_summary(
     failed_clips: int,
     review_clips: int,
 ) -> None:
-    """Print the end-of-run summary including exact recovery command if needed."""
+    """Print the end-of-run summary including how to recover the job."""
     if state == JobState.COMPLETED:
         console.print(
             f"\n[bold green]Complete:[/bold green] All {completed_clips}/{total_clips} clips "
@@ -45,6 +44,6 @@ def render_terminal_summary(
     else:
         console.print(f"\n[bold red]Job failed:[/bold red] 0/{total_clips} clips completed")
 
-    cmd = _recovery_command(input_path, output_dir, state, failed_clips, review_clips)
-    if cmd:
-        console.print(f"next: [cyan]{cmd}[/cyan]")
+    action = _recovery_action(state, failed_clips, review_clips)
+    if action:
+        console.print(f"next: [cyan]{action}[/cyan]")
