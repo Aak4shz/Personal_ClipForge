@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -12,27 +11,13 @@ from clipforge.storage.job_metadata import METADATA_VERSION, ReportDocument, rea
 from clipforge.utils.atomic import atomic_write_json
 
 
-def _recovery_command(
-    input_path: Path,
-    output_dir: Path,
-    state: JobState,
-    failed_clips: int,
-    review_clips: int,
-) -> str | None:
-    """Return the exact CLI command to recover any incomplete/failed/review clips."""
-    source, output = str(input_path.resolve()), str(output_dir.resolve())
-    if not source.isprintable() or not output.isprintable():
-        return None
-    args = ["--output", output]
+def _recovery_action(state: JobState, failed_clips: int, review_clips: int) -> str | None:
+    """Describe the workspace action for a job with work remaining."""
     if state in (JobState.INTERRUPTED, JobState.PAUSED):
-        return shlex.join(["psclip", "resume", *args, "--", source])
-    if failed_clips > 0 or state == JobState.FAILED:
-        args += ["--failed"]
-    elif review_clips > 0:
-        args += ["--needs-review", "--profile", "best"]
-    else:
-        return None
-    return shlex.join(["psclip", "retry", *args, "--", source])
+        return "Open Jobs, select this job, then choose Resume."
+    if failed_clips > 0 or review_clips > 0 or state == JobState.FAILED:
+        return "Open Jobs, select this job, then choose Retry."
+    return None
 
 
 def build_job_report(
@@ -105,9 +90,8 @@ def build_job_report(
         "largest_clip": largest_clip,
         "total_time_seconds": round(max(0.0, elapsed_seconds), 3),
         "failures": failures,
-        "recovery_command": _recovery_command(
-            input_path, output_dir, state, failed_clips, review_clips
-        ),
+        "recovery_command": None,
+        "recovery_action": _recovery_action(state, failed_clips, review_clips),
         "clips": portable_clips,
     }
 
