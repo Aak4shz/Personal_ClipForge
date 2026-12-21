@@ -1,1 +1,1 @@
-"""Optional, experimental terminal UI for the existing ClipForge CLI."""
+"""Interactive ClipForge terminal workspace."""
