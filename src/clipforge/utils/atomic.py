@@ -7,6 +7,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from clipforge.utils.paths import open_regular_file
+
 
 def atomic_publish(src_path: Path, dst_path: Path, *, replace: bool = True) -> None:
     """Publish a completed file atomically by flushing, fsyncing, and replacing.
@@ -26,7 +28,7 @@ def atomic_publish(src_path: Path, dst_path: Path, *, replace: bool = True) -> N
     dst_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 1. Flush and fsync file data to disk
-    with open(src_path, "rb", opener=_no_follow) as f:
+    with open_regular_file(src_path) as f:
         os.fsync(f.fileno())
 
     # 2. Publish atomically on the same filesystem.
@@ -39,7 +41,7 @@ def atomic_publish(src_path: Path, dst_path: Path, *, replace: bool = True) -> N
     # 3. Fsync target parent directory for directory entry durability
     if hasattr(os, "O_DIRECTORY"):
         try:
-            dir_fd = os.open(dst_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            dir_fd = os.open(dst_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 os.fsync(dir_fd)
             finally:
@@ -48,11 +50,7 @@ def atomic_publish(src_path: Path, dst_path: Path, *, replace: bool = True) -> N
             pass
 
 
-def _no_follow(path: str, flags: int) -> int:
-    return os.open(path, flags | os.O_NOFOLLOW)
-
-
-def atomic_write_json(path: Path, payload: dict[str, object]) -> None:
+def atomic_write_json(path: Path, payload: dict[str, object], *, replace: bool = True) -> None:
     """Write JSON through a uniquely created file next to its destination."""
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.tmp-", delete=False
@@ -61,6 +59,6 @@ def atomic_write_json(path: Path, payload: dict[str, object]) -> None:
         try:
             json.dump(payload, f, indent=2, sort_keys=True, allow_nan=False)
             f.close()
-            atomic_publish(temp, path)
+            atomic_publish(temp, path, replace=replace)
         finally:
             temp.unlink(missing_ok=True)
