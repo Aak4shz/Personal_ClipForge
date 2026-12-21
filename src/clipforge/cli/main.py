@@ -1,4 +1,4 @@
-"""Typer app assembly and entry point (ARCHITECTURE.md 4.2).
+"""Private argument dispatcher for the workspace's media worker.
 
 The CLI layer parses, validates, and renders results and errors; it holds no
 processing logic. Uncaught ClipForgeError instances render here with the exit
@@ -30,7 +30,6 @@ from clipforge.cli.commands import (
     retry,
     split,
     status,
-    tui,
     verify,
 )
 from clipforge.cli.exit_codes import ExitCode
@@ -48,7 +47,7 @@ from clipforge.core.errors import (
 app = typer.Typer(
     help="Split local videos into verified 10-second WebM clips, each under a hard size cap.",
     no_args_is_help=True,
-    add_completion=True,
+    add_completion=False,
 )
 
 
@@ -115,8 +114,6 @@ app.command(
 )(_wrap_command(benchmark.run))
 app.command("clean", help="Preview or remove orphan encoding files.")(_wrap_command(clean.run))
 
-app.command("tui", help="Open the interactive video workspace.")(_wrap_command(tui.run))
-
 # Uncaught per-clip outcomes mean the run ended with issues, not that it crashed
 _EXIT_CODES: tuple[tuple[type[ClipForgeError], int], ...] = (
     (UsageError, ExitCode.USAGE.value),
@@ -145,7 +142,7 @@ def _render_error(error: ClipForgeError) -> None:
 
 
 def run() -> None:
-    """Console script entry point: run the app, render errors, map exit codes."""
+    """Run an internal operation and map errors to worker exit codes."""
     try:
         app()
     except ClipForgeError as error:
