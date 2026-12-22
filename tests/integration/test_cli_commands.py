@@ -45,9 +45,18 @@ def test_report_export_redacts_and_replaces_atomically(tmp_path: Path) -> None:
     assert imported.exit_code == ExitCode.SUCCESS.value, imported.output
     assert json.loads(imported.output)["recovery_command"] is None
 
+    arguments = ["report", "--output", str(tmp_path), "--redact", "--export", str(output), "--json"]
+    refused = runner.invoke(app, arguments)
+    assert refused.exit_code == ExitCode.USAGE.value
+    assert output.read_text(encoding="utf-8") == "old export"
+    refused = runner.invoke(app, [*arguments, "--replace-export"])
+    assert refused.exit_code == ExitCode.USAGE.value
+    assert output.read_text(encoding="utf-8") == "old export"
+    output.write_text(report_path.read_text(encoding="utf-8"), encoding="utf-8")
+
     result = runner.invoke(
         app,
-        ["report", "--output", str(tmp_path), "--redact", "--export", str(output), "--json"],
+        [*arguments, "--replace-export"],
     )
     assert result.exit_code == ExitCode.SUCCESS.value, result.output
     exported = output.read_text(encoding="utf-8")
