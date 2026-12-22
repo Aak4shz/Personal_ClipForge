@@ -19,6 +19,7 @@ from clipforge.manager.locks import JobLock
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import job_exists, set_job_state
 from clipforge.storage.schema import init_schema
+from clipforge.utils.paths import open_regular_file
 
 
 def _validate_input(input_path: Path) -> None:
@@ -36,7 +37,7 @@ def _validate_input(input_path: Path) -> None:
             fix="provide a path to a regular media file",
         )
     try:
-        input_path.open("rb").close()
+        open_regular_file(input_path.resolve(strict=True)).close()
     except OSError as exc:
         raise UsageError(
             what=f"cannot read input file: {input_path}",
