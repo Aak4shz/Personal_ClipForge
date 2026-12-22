@@ -344,6 +344,19 @@ def test_corrupted_original_is_not_published(saved: Path) -> None:
     assert not (saved / "gifs/clip_0001.gif").exists()
 
 
+@pytest.mark.parametrize("mode", ["saved", "original"])
+def test_replace_cannot_overwrite_the_recorded_original(saved: Path, mode: str) -> None:
+    source = saved / "gifs/clip_0001.gif"
+    source.parent.mkdir()
+    actual_media = (saved / "clip_0001.webm").read_bytes()
+    source.write_bytes(actual_media)
+    record_original(saved, source)
+
+    with pytest.raises(ValueError, match="destination is the original"):
+        convert(saved, dict(request(), source_mode=mode), threading.Event())
+    assert source.read_bytes() == actual_media
+
+
 def test_original_rotation_and_sample_aspect_ratio(saved: Path) -> None:
     wide = saved / "wide pixels.mp4"
     source = saved / "rotated original.mp4"
