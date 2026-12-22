@@ -27,7 +27,7 @@ from clipforge.core.constants import (
     SAFETY_MARGIN_PERCENT,
 )
 from clipforge.core.errors import UsageError
-from clipforge.utils.paths import config_home, data_home, state_home
+from clipforge.utils.paths import config_home, data_home, open_regular_file, state_home
 
 TailPolicy = Literal["keep", "merge_into_previous", "drop"]
 SeekMode = Literal["fast", "accurate"]
@@ -65,7 +65,10 @@ def _parse_byte_size(value: Any) -> Any:
         raise ValueError("expected an integer byte count or a string like '4MiB'")
     number = float(match.group(1))
     unit = (match.group(2) or "B").lower()
-    return math.ceil(number * _SIZE_FACTOR[unit])
+    size = number * _SIZE_FACTOR[unit]
+    if not math.isfinite(size):
+        raise ValueError("byte count must be finite")
+    return math.ceil(size)
 
 
 class _Strict(BaseModel):
@@ -75,7 +78,7 @@ class _Strict(BaseModel):
     of quietly producing a broken job.
     """
 
-    model_config = ConfigDict(extra="forbid", validate_default=True)
+    model_config = ConfigDict(extra="forbid", validate_default=True, allow_inf_nan=False)
 
 
 class ProcessingConfig(_Strict):
@@ -189,8 +192,12 @@ class ClipForgeConfig(_Strict):
 def _read_yaml(path: Path) -> dict[str, Any]:
     """Read and parse a YAML config file, classifying every failure as UsageError."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        with open_regular_file(path.resolve(strict=True)) as file:
+            data_bytes = file.read(1024 * 1024 + 1)
+        if len(data_bytes) > 1024 * 1024:
+            raise ValueError("configuration exceeds 1 MiB")
+        text = data_bytes.decode("utf-8")
+    except (OSError, ValueError) as exc:
         raise UsageError(
             what=f"cannot read config file: {path}",
             meaning=str(exc),
@@ -198,7 +205,7 @@ def _read_yaml(path: Path) -> dict[str, Any]:
         ) from exc
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:
         raise UsageError(
             what=f"cannot parse config file: {path}",
             meaning=str(exc).splitlines()[0],
