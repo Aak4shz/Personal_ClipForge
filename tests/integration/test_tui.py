@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import signal
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
 import pytest
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from clipforge.core.constants import MAX_CLIP_SIZE_BYTES
 from clipforge.tui.app import ClipForgeTUI, Job
@@ -34,9 +35,15 @@ def test_narrow_terminal_keeps_job_buttons_within_viewport() -> None:
     async def check() -> None:
         app = ClipForgeTUI()
         async with app.run_test(size=(40, 24)) as pilot:
+            assert app.query_one("#source").has_focus
+            assert not app.query_one("#sidebar").display
+            await pilot.press("tab")
+            assert app.query_one("#browse").has_focus
             for button in ("#pause", "#stop", "#verify", "#report"):
                 assert app.query_one(button).region.right <= 40
             await pilot.resize_terminal(100, 42)
+            await pilot.pause()
+            assert app.query_one("#sidebar").display
             assert app.query_one("#preview").region.y == app.query_one("#stop").region.y
 
     asyncio.run(check())
@@ -133,7 +140,15 @@ def test_tui_previews_and_splits_real_video(tmp_path: Path) -> None:
     async def check_ui() -> None:
         from textual.events import Paste
 
-        app = ClipForgeTUI()
+        class InlineRun(ClipForgeTUI):
+            def _event(self, event: dict[str, object]) -> None:
+                super()._event(event)
+                if event["event"] == "clip_start" and event["index"] == 1:
+                    table = self.query_one("#live-clips", DataTable)
+                    assert table.row_count == 3
+                    assert "00:00 → 00:02" in str(table.get_row("1")[1])
+
+        app = InlineRun()
         async with app.run_test(size=(108, 43)) as pilot:
             field = app.query_one("#source", Input)
             field.post_message(Paste(source.as_uri()))
@@ -146,8 +161,17 @@ def test_tui_previews_and_splits_real_video(tmp_path: Path) -> None:
             await pilot.press("ctrl+p")
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=30)
             assert "3 planned clips" in str(app.query_one("#plan", Static).render())
+            assert "640x360" in str(app.query_one("#media", Static).render())
+            assert "━" in str(app.query_one("#timeline", Static).render())
             assert not target.exists()
             assert not app.query_one("#start", Button).disabled
+            await pilot.resize_terminal(40, 24)
+            app.query_one("#preview", Button).focus()
+            await pilot.press("tab")
+            start = app.query_one("#start", Button)
+            assert start.has_focus and start.region.right <= 40
+            assert 0 < start.region.y < 23
+            await pilot.resize_terminal(108, 43)
 
             app.query_one("#duration", Input).value = "3"
             await pilot.pause()
@@ -161,6 +185,7 @@ def test_tui_previews_and_splits_real_video(tmp_path: Path) -> None:
             result = str(app.query_one("#state", Static).render())
             assert "Done: 3 clips" in result, result
             assert "3/3 done" in str(app.query_one("#counts", Static).render())
+            assert "Deep Verify Passed" not in str(app.query_one("#integrity", Static).render())
 
     asyncio.run(check_ui())
     clips = list(target.glob("clip_*.webm"))
@@ -251,6 +276,9 @@ def test_drop_replaces_existing_input_and_browse_selects_file(tmp_path: Path) ->
 
             await pilot.press("ctrl+o")
             assert isinstance(app.screen, FilePicker)
+            picker = app.screen
+            await pilot.press("ctrl+o", "ctrl+p", "ctrl+g")
+            assert app.screen is picker
             await pilot.press("enter")
             assert app.screen.folder == tmp_path / "subfolder"
             assert await pilot.click("#folder-up")
@@ -302,7 +330,6 @@ def test_batch_drop_live_deep_verify_report_and_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from textual.events import Paste
-    from textual.widgets import DataTable
 
     from clipforge.tui.history import JobHistory
 
@@ -317,10 +344,16 @@ def test_batch_drop_live_deep_verify_report_and_history(
         def __init__(self) -> None:
             super().__init__()
             self.events: list[str] = []
+            self.saw_live_rows = False
 
         def _event(self, event: dict[str, object]) -> None:
             super()._event(event)
             self.events.append(str(event["event"]))
+            if event["event"] == "progress":
+                self.saw_live_rows = (
+                    self.query_one("#live-panel").display
+                    and self.query_one("#live-clips", DataTable).row_count > 0
+                )
 
     async def check_ui() -> None:
         app = Traced()
@@ -329,6 +362,8 @@ def test_batch_drop_live_deep_verify_report_and_history(
             field.post_message(Paste(first.as_uri() + "\n" + second.as_uri()))
             await pilot.pause()
             assert app.batch == (first, second)
+            queue = app.query_one("#video-queue", DataTable)
+            assert all("Queued" in str(queue.get_row_at(i)[-1]) for i in range(2))
             app.query_one("#output", Input).value = str(target)
             app.query_one("#duration", Input).value = "2"
             await pilot.pause()
@@ -339,6 +374,18 @@ def test_batch_drop_live_deep_verify_report_and_history(
             assert app.batch_result == (2, 0)
             assert app.events.count("batch_input") == 2
             assert "clip_phase" in app.events and "progress" in app.events
+            assert app.saw_live_rows
+            assert app.query_one("#workspace").has_class("split-view")
+            app._handle_command("batch-view")
+            await pilot.pause()
+            assert all("Done" in str(queue.get_row_at(i)[-1]) for i in range(2))
+            queue.focus()
+            await pilot.press("home", "enter")
+            assert "first space.mp4" in str(app.query_one("#batch-detail", Static).render())
+            app._handle_command("verify")
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=45)
+            assert "first space.mp4" in str(app.query_one("#verification-job", Static).render())
+            assert "Deep Verify Passed" in str(app.query_one("#integrity", Static).render())
             assert all(
                 len(list((target / source.stem).glob("clip_*.webm"))) == 2
                 for source in (first, second)
@@ -356,12 +403,28 @@ def test_batch_drop_live_deep_verify_report_and_history(
             assert app.query_one("#output", Input).value == str(target / second.stem)
             assert await pilot.click("#verify")
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=45)
-            assert app.events.count("verify_result") == 2
+            assert app.events.count("verify_result") == 4
             assert "Verify finished" in str(app.query_one("#state", Static).render())
+            assert "Deep Verify Passed" in str(app.query_one("#integrity", Static).render())
+            output_table = app.query_one("#verified-outputs", DataTable)
+            assert "Match" in str(output_table.get_row_at(0))
+            first_clip = next((target / second.stem).glob("clip_*.webm"))
+            damaged = bytearray(first_clip.read_bytes())
+            damaged[-1] ^= 1
+            first_clip.write_bytes(damaged)
+            app._handle_command("verify")
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=45)
+            assert "Deep Verify Passed" not in str(app.query_one("#integrity", Static).render())
+            assert any("Mismatch" in str(output_table.get_row_at(i)[4]) for i in range(2))
             second.unlink()
             assert await pilot.click("#report")
             await asyncio.wait_for(app.workers.wait_for_complete(), timeout=20)
             assert "Redacted job report" in str(app.query_one("#state", Static).render())
+            (report,) = (target / second.stem).glob("report-redacted-*.json")
+            payload = json.loads(report.read_text())
+            assert app.recorded_job is not None
+            assert payload["job_id"] == app.recorded_job[0]
+            assert str(tmp_path) not in json.dumps(payload)
 
     asyncio.run(check_ui())
 
@@ -391,6 +454,12 @@ def test_active_encode_can_pause_or_stop_then_resume(
                     await asyncio.sleep(0.02)
 
             await asyncio.wait_for(wait_for_real_job(), timeout=15)
+            await pilot.resize_terminal(40, 24)
+            app.query_one(f"#{button}", Button).focus()
+            await pilot.pause()
+            control = app.query_one(f"#{button}", Button)
+            assert control.has_focus and control.region.right <= 40
+            assert 0 < control.region.y < 23
             # Dispatch the same control as the actual button, without mouse timing.
             app.query_one(f"#{button}", Button).press()
             await pilot.pause()
