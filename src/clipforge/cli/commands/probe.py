@@ -18,6 +18,8 @@ from clipforge.probe import build_report, normalize, run_ffprobe
 from clipforge.probe.compatibility import ContainerVerdict, StreamVerdict
 from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
 from clipforge.probe.metadata import FormatInfo
+from clipforge.utils.paths import open_regular_file
+from clipforge.utils.subprocesses import run_bounded
 
 
 def _validate_input(input_path: Path) -> None:
@@ -38,7 +40,7 @@ def _validate_input(input_path: Path) -> None:
         )
     # readability check: try opening
     try:
-        input_path.open("rb").close()
+        open_regular_file(input_path.resolve(strict=True)).close()
     except OSError as exc:
         raise UsageError(
             what=f"cannot read input file: {input_path}",
@@ -271,7 +273,7 @@ def _deep_scan(input_path: Path) -> None:
         str(input_path.absolute()),
     ]
     try:
-        completed = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=3600)
+        completed = run_bounded(argv, timeout=3600)
     except subprocess.TimeoutExpired as exc:
         raise UsageError(
             what=f"deep scan timed out for {input_path}",
@@ -284,9 +286,11 @@ def _deep_scan(input_path: Path) -> None:
             meaning="ClipForge requires ffprobe to deep-scan input files",
             fix="install FFmpeg (Arch: sudo pacman -S ffmpeg) and ensure ffprobe is on PATH",
         ) from exc
+    except OSError as exc:
+        raise UsageError(what="could not complete deep scan", meaning=str(exc)) from exc
 
     if completed.returncode != 0 or completed.stderr.strip():
-        tail = completed.stderr.strip().splitlines()[-3:] if completed.stderr else []
+        tail = completed.stderr.decode(errors="replace").strip().splitlines()[-3:]
         meaning = (
             f"ffprobe deep scan exited with code {completed.returncode}"
             if completed.returncode
