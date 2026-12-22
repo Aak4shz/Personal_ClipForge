@@ -30,7 +30,10 @@ from clipforge.probe.metadata import normalize
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import job_exists, jobs_at_output
 from clipforge.storage.schema import init_schema
-from clipforge.utils.paths import validate_output_dir
+from clipforge.utils.paths import (
+    open_regular_file,
+    validate_output_dir,
+)
 
 _VALID_PROFILES = ("fast", "balanced", "best")
 
@@ -68,7 +71,7 @@ def _validate_readable(path: Path) -> str | None:
     if not path.is_file():
         return f"{path}: not a regular file"
     try:
-        path.open("rb").close()
+        open_regular_file(path.resolve(strict=True)).close()
     except OSError as exc:
         return f"{path}: cannot read ({exc})"
     return None
