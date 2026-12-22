@@ -32,8 +32,11 @@ from clipforge.storage.manifest import manifest_clips, read_manifest
 from clipforge.storage.repo import job_exists, jobs_at_output, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish, atomic_write_json
-from clipforge.utils.hashing import fingerprint, sha256_file
-from clipforge.utils.paths import ensure_private_dir
+from clipforge.utils.hashing import fingerprint, sha256_file, source_matches
+from clipforge.utils.paths import (
+    ensure_private_dir,
+    open_regular_file,
+)
 
 _PUBLISHED = {ClipState.COMPLETED.value, ClipState.NEEDS_REVIEW.value}
 _FAILED = {ClipState.FAILED.value, ClipState.FAILED_LIMIT.value, ClipState.FAILED_SIZE.value}
@@ -54,7 +57,7 @@ def _validate_input(input_path: Path) -> None:
             fix="provide a path to a regular media file",
         )
     try:
-        input_path.open("rb").close()
+        open_regular_file(input_path.resolve(strict=True)).close()
     except OSError as exc:
         raise UsageError(
             what=f"cannot read input file: {input_path}",
@@ -113,9 +116,12 @@ def run(
                     fix="restore manifest.json before rebuilding",
                 )
             try:
-                _rebuild_from_manifest(
-                    console, db_path, input_path.resolve(), manifest, out_dir, deep=deep
-                )
+                db_parent = ensure_private_dir(db_path.parent)
+                # Jobs with different output folders can still repair the same database.
+                with JobLock(db_parent / f".{db_path.name}.rebuild"):
+                    _rebuild_from_manifest(
+                        console, db_path, input_path.resolve(), manifest, out_dir, deep=deep
+                    )
             except (ValueError, OSError, sqlite3.DatabaseError) as exc:
                 raise UsageError(what="database rebuild failed", meaning=str(exc)) from exc
             raise typer.Exit(code=ExitCode.SUCCESS.value)
@@ -406,6 +412,8 @@ def _repair_rows(
     snapshot = existing["config_snapshot"] if existing else manifest.get("config_snapshot")
     if not isinstance(snapshot, dict):
         snapshot = {"input_fingerprint": fingerprint(input_path)}
+    if not source_matches(input_path, snapshot.get("input_fingerprint")):
+        raise ValueError("cannot rebuild against a changed source")
 
     rebuilt_records: list[dict[str, object]] = []
     with transaction(conn):
@@ -440,6 +448,10 @@ def _repair_rows(
             duration = record.get("duration_us", previous.get("duration_us"))
             if type(start) is not int or start < 0 or type(duration) is not int or duration <= 0:
                 raise ValueError(f"missing or invalid timing for clip {index}")
+            if previous and (start, duration) != (previous["start_us"], previous["duration_us"]):
+                raise ValueError(
+                    f"manifest timing differs from the recorded timing for clip {index}"
+                )
             state = ClipState(cast(str, record.get("state")))
             path = None
             size = 0
@@ -450,9 +462,9 @@ def _repair_rows(
                 )
                 issues = clip_issues(
                     out_dir,
-                    {"index": index},
+                    previous if previous.get("state") in _PUBLISHED else {"index": index},
                     {**record, "path": stored_path},
-                    deep=deep,
+                    deep=deep or not (previous.get("sha256") or record.get("sha256")),
                     total=total,
                 )
                 if issues:
