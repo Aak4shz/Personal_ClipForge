@@ -22,7 +22,7 @@ from clipforge.reporting.report import (
     redact_report,
 )
 from clipforge.storage.db import _connect
-from clipforge.storage.job_metadata import MetadataError
+from clipforge.storage.job_metadata import MetadataError, ReportDocument, read_job_metadata
 from clipforge.storage.repo import job_exists, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_write_json
@@ -145,9 +145,13 @@ def run(
         typer.Option(
             "--export",
             "-e",
-            help="Write the JSON report, replacing an existing destination.",
+            help="Write the JSON report to a new file.",
         ),
     ] = None,
+    replace_export: Annotated[
+        bool,
+        typer.Option("--replace-export", help="Allow replacing a valid ClipForge report."),
+    ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Print the report as JSON."),
@@ -165,7 +169,8 @@ def run(
     if export_path is not None:
         try:
             export_path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(export_path, report)
+            replace = replace_export and read_job_metadata(export_path, ReportDocument) is not None
+            atomic_write_json(export_path, report, replace=replace)
         except (OSError, ValueError) as exc:
             raise UsageError(
                 what=f"cannot export report to {export_path}", meaning=str(exc)
