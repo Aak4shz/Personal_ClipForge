@@ -173,6 +173,27 @@ def _run_cli(args: list[str], out_dir: Path | None = None) -> Any:
     return runner.invoke(app, full_args)
 
 
+def _write_valid_clip(path: Path) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:duration=1",
+            "-c:v",
+            "libvpx-vp9",
+            "-threads",
+            "1",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
 def _fake_encode(monkeypatch: pytest.MonkeyPatch, size_bytes: int = 1000) -> None:
     """Patch run_encode so every encode writes a valid dummy clip and succeeds."""
 
@@ -350,8 +371,11 @@ def test_reprocess_clip_force_completed(tmp_path: Path, monkeypatch: pytest.Monk
     assert "skip" in result.stdout
 
     # With --force: clip 1 is reprocessed and attempt history appended.
+    legacy_bytes = (out_dir / "clip_0001.webm").read_bytes()
     result = _run_cli(["reprocess", str(input_file), "--clip", "1", "--force"], out_dir)
     assert result.exit_code == ExitCode.SUCCESS.value, result.stdout
+    (backup,) = out_dir.glob(".clipforge-quarantine-*/clip_0001.webm")
+    assert backup.read_bytes() == legacy_bytes
 
     db_path = tmp_path / "clipforge" / "clipforge.db"
     clips = load_job_clips(db_path, job_id)
@@ -468,13 +492,14 @@ def test_verify_deep_reports_mismatch(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "MISMATCH" in result.stdout or "mismatch" in result.stdout.lower()
 
 
+@pytest.mark.skipif(not _has_ffmpeg_and_ffprobe(), reason="ffmpeg/ffprobe not available")
 def test_verify_rebuild_from_manifest(tmp_path: Path) -> None:
     """verify --rebuild rebuilds clip rows from manifest and disk (FR-REP-07)."""
     input_file, out_dir, job_id, _probe = _make_job(
         tmp_path,
         {1: ClipState.COMPLETED.value, 2: ClipState.PENDING.value, 3: ClipState.FAILED.value},
     )
-    (out_dir / "clip_0002.webm").write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 100)
+    _write_valid_clip(out_dir / "clip_0002.webm")
 
     write_manifest(
         out_dir,
@@ -492,9 +517,11 @@ def test_verify_rebuild_from_manifest(tmp_path: Path) -> None:
 
     clips = load_job_clips(tmp_path / "clipforge" / "clipforge.db", job_id)
     states = {c["index"]: c["state"] for c in clips}
+    assert states[1] == ClipState.FAILED.value
     assert states[2] == ClipState.COMPLETED.value
 
 
+@pytest.mark.skipif(not _has_ffmpeg_and_ffprobe(), reason="ffmpeg/ffprobe not available")
 @pytest.mark.parametrize("damaged", [False, True])
 def test_verify_rebuild_restores_job_without_readable_database(
     tmp_path: Path, damaged: bool
@@ -507,7 +534,7 @@ def test_verify_rebuild_restores_job_without_readable_database(
         db_path.parent.mkdir()
         db_path.write_bytes(b"damaged database")
     clip = out_dir / "clip_0001.webm"
-    clip.write_bytes(b"existing clip data")
+    _write_valid_clip(clip)
     write_manifest(
         out_dir,
         5,
@@ -536,7 +563,8 @@ def test_verify_rebuild_restores_job_without_readable_database(
     assert rows[1]["state"] == ClipState.FAILED
     assert rows[1]["start_us"] == rows[1]["duration_us"] == 10_000_000
     assert _run_cli(["verify", str(input_file)], out_dir).exit_code == ExitCode.SUCCESS.value
-    clip.write_bytes(b"modified clip data")
+    data = clip.read_bytes()
+    clip.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     mismatch = _run_cli(["verify", str(input_file)], out_dir)
     assert mismatch.exit_code == ExitCode.COMPLETED_WITH_ISSUES.value
     assert "SHA-256 mismatch" in mismatch.output
@@ -558,6 +586,22 @@ def test_recovery_command_cannot_modify_locked_job(tmp_path: Path) -> None:
     job = load_job(db_path, job_id)
     assert job is not None and job["state"] == JobState.PAUSED
     assert load_job_clips(db_path, job_id)[1]["state"] == ClipState.ENCODING
+
+
+def test_database_rebuild_respects_shared_maintenance_lock(tmp_path: Path) -> None:
+    input_file, out_dir, job_id, _ = _make_job(tmp_path)
+    database = tmp_path / "clipforge" / "clipforge.db"
+    write_manifest(
+        out_dir,
+        job_id,
+        [{"index": 1, "state": "FAILED"}],
+        input_path=str(input_file),
+    )
+    with JobLock(database.parent / f".{database.name}.rebuild"):
+        result = _run_cli(["verify", str(input_file), "--rebuild"], out_dir)
+    assert result.exit_code == ExitCode.USAGE.value
+    assert "already running" in result.output
+    assert load_job_clips(database, job_id)[0]["state"] == ClipState.COMPLETED.value
 
 
 # ---------------------------------------------------------------- cancel
@@ -620,17 +664,11 @@ def test_probe_deep_scan_invokes_ffprobe(tmp_path: Path, monkeypatch: pytest.Mon
 
     captured: list[str] = []
 
-    def fake_sub_run(argv: list[str], **kwargs: Any) -> Any:
+    def fake_sub_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         captured.extend(argv)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-        class Completed:
-            returncode = 0
-            stdout = ""
-            stderr = ""
-
-        return Completed()
-
-    monkeypatch.setattr("clipforge.cli.commands.probe.subprocess.run", fake_sub_run)
+    monkeypatch.setattr("clipforge.cli.commands.probe.run_bounded", fake_sub_run)
 
     result = _run_cli(["probe", str(input_file), "--deep-scan"])
     assert result.exit_code == ExitCode.SUCCESS.value, result.stdout
