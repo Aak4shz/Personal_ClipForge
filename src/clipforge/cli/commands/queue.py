@@ -37,7 +37,7 @@ from clipforge.storage.repo import (
     set_job_state,
 )
 from clipforge.storage.schema import init_schema
-from clipforge.utils.hashing import fingerprint, fingerprints_match
+from clipforge.utils.hashing import source_matches
 
 _ACTIONS = ("list", "pause", "resume", "priority")
 _PAUSABLE_STATES = {JobState.QUEUED.value, JobState.PROCESSING.value, JobState.PAUSED.value}
@@ -214,7 +214,7 @@ def _resume_job(
     # Fingerprint guard (RULE-26): refuse when the input changed under the job.
     stored = job.get("config_snapshot") or {}
     stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
-    if not fingerprints_match(stored_fp, fingerprint(input_path)):
+    if not source_matches(input_path, stored_fp):
         raise UsageError(
             what="input file changed since the job was created",
             meaning="the stored fingerprint does not match the current input file",
