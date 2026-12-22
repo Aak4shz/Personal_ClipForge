@@ -43,6 +43,7 @@ from clipforge.core.errors import (
     TransientFault,
     UsageError,
 )
+from clipforge.monitoring.logs import escape_controls
 
 app = typer.Typer(
     help="Split local videos into verified 10-second WebM clips, each under a hard size cap.",
@@ -134,11 +135,11 @@ def _exit_code_for(error: ClipForgeError) -> int:
 
 
 def _render_error(error: ClipForgeError) -> None:
-    typer.echo(f"error: {error.what}", err=True)
+    typer.echo(f"error: {escape_controls(error.what)}", err=True)
     if error.meaning:
-        typer.echo(error.meaning, err=True)
+        typer.echo(escape_controls(error.meaning), err=True)
     if error.fix:
-        typer.echo(f"fix: {error.fix}", err=True)
+        typer.echo(f"fix: {escape_controls(error.fix)}", err=True)
 
 
 def run() -> None:
