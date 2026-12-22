@@ -35,7 +35,8 @@ from clipforge.reporting.summary import render_terminal_summary
 from clipforge.storage.db import _connect
 from clipforge.storage.repo import job_exists, load_job, load_job_clips
 from clipforge.storage.schema import init_schema
-from clipforge.utils.hashing import fingerprint, fingerprints_match
+from clipforge.utils.hashing import source_matches
+from clipforge.utils.paths import open_regular_file
 
 
 def run(
@@ -121,7 +122,7 @@ def run(
 
         stored = job.get("config_snapshot") or {}
         stored_fp = stored.get("input_fingerprint") if isinstance(stored, dict) else None
-        if not fingerprints_match(stored_fp, fingerprint(input_path)):
+        if not source_matches(input_path, stored_fp):
             raise UsageError(
                 what="input file changed since the job was created",
                 meaning="the stored fingerprint does not match the current input file",
@@ -232,7 +233,7 @@ def _validate_input_file(input_path: Path) -> None:
             fix="provide a path to a regular media file",
         )
     try:
-        input_path.open("rb").close()
+        open_regular_file(input_path.resolve(strict=True)).close()
     except OSError as exc:
         raise UsageError(
             what=f"cannot read input file: {input_path}",
