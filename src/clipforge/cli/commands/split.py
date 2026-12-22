@@ -29,7 +29,10 @@ from clipforge.planner.plan import JobPlan, plan_job
 from clipforge.probe.ffprobe import run_ffprobe
 from clipforge.probe.metadata import normalize
 from clipforge.reporting.summary import render_terminal_summary
-from clipforge.utils.paths import validate_output_dir
+from clipforge.utils.paths import (
+    open_regular_file,
+    validate_output_dir,
+)
 from clipforge.utils.timeutil import format_duration_short, format_microseconds
 
 
@@ -48,7 +51,7 @@ def _validate_input_file(input_path: Path) -> None:
             fix="provide a path to a regular media file",
         )
     try:
-        input_path.open("rb").close()
+        open_regular_file(input_path.resolve(strict=True)).close()
     except OSError as exc:
         raise UsageError(
             what=f"cannot read input file: {input_path}",
