@@ -8,12 +8,13 @@ import tempfile
 from pathlib import Path
 
 
-def atomic_publish(src_path: Path, dst_path: Path) -> None:
+def atomic_publish(src_path: Path, dst_path: Path, *, replace: bool = True) -> None:
     """Publish a completed file atomically by flushing, fsyncing, and replacing.
 
     Args:
         src_path: Path to the source file (e.g. .part file).
         dst_path: Path to the target published file.
+        replace: Allow replacing an existing destination.
 
     Raises:
         FileNotFoundError: If src_path does not exist.
@@ -28,8 +29,12 @@ def atomic_publish(src_path: Path, dst_path: Path) -> None:
     with open(src_path, "rb", opener=_no_follow) as f:
         os.fsync(f.fileno())
 
-    # 2. Atomic rename on the same filesystem
-    os.replace(src_path, dst_path)
+    # 2. Publish atomically on the same filesystem.
+    if replace:
+        os.replace(src_path, dst_path)
+    else:
+        os.link(src_path, dst_path, follow_symlinks=False)
+        src_path.unlink()
 
     # 3. Fsync target parent directory for directory entry durability
     if hasattr(os, "O_DIRECTORY"):
