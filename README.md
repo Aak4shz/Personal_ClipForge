@@ -444,20 +444,21 @@ shows what to install.
 
 Open **Jobs**, choose a saved job, then **GIF / Stickers**. Select completed clips
 with Space and use the format button to cycle through **GIF**, **Sticker**, and
-**Both**. Enter a range relative to each clip (stickers require at most 10 seconds),
-review it, then confirm conversion. The preview buttons use `ffplay` and need a
-graphical display.
+**Both**. Enter a range relative to each clip (stickers require at most 10 seconds).
+Choose **Source: Original (HQ)** to export directly from the recorded video after
+checking its path and identity. Review the range and source before confirming.
+The preview buttons use `ffplay` and need a graphical display.
 
 Exports are written to `gifs/` and `stickers/` beside the clips. Choose keep,
 replace, or copy for existing files. **Stop** (or Ctrl+X) preserves completed
 exports; **Retry unsuccessful** uses the saved `exports.json` queue, including
 after reopening the job. Original videos and split counts are unchanged.
 
-Sticker export requires FFmpeg's `libwebp_anim` encoder. Exported WebP files are
-validated for animation, dimensions, timings, and the 512,000-byte limit. Busy
-footage may require selecting a shorter range. Add the assets on your phone
-through a compatible animated sticker pack importer; exporting does not install
-a pack into WhatsApp. Phone-side sharing/import is a separate manual check.
+GIF defaults to a maximum width of 960px and up to 20 FPS. Sticker export requires
+FFmpeg's `libwebp_anim` encoder and starts at WebP quality 90. If an export cannot
+fit the 512,000-byte limit at the configured quality floor, select a shorter range.
+Use a compatible animated sticker pack importer on your phone.
+[Export settings and verification](WhatsApp%20gifs-sticker.md)
 
 ## Configuration
 
