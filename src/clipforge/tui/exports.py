@@ -1,4 +1,4 @@
-"""Saved-clip selection and animated exports."""
+"""Clip selection and animated exports."""
 
 from __future__ import annotations
 
@@ -10,11 +10,14 @@ from typing import Any, ClassVar
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, RichLog, SelectionList, Static
 
+from clipforge.core.errors import ClipForgeError
 from clipforge.encoding.exports import (
+    GIF_WIDTH,
+    STICKER_QUALITY_FLOOR,
     export_batch,
     load_clips,
     read_results,
@@ -22,6 +25,8 @@ from clipforge.encoding.exports import (
     sticker_supported,
     validate_range,
 )
+from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS
+from clipforge.storage.manifest import read_manifest
 
 
 class ClipExports(ModalScreen[None]):
@@ -33,6 +38,8 @@ class ClipExports(ModalScreen[None]):
     #exports-panel { width: 96%; height: 95%; padding: 1; border: round $accent; }
     #clip-selection { height: 10; }
     #export-log { height: 10; }
+    #export-settings { height: auto; }
+    #export-settings > Vertical { height: auto; width: 1fr; }
     .export-buttons { height: auto; layout: grid; grid-size: 2; grid-columns: 1fr 1fr; }
     .export-buttons Button { width: 100%; min-width: 0; }
     """
@@ -42,6 +49,8 @@ class ClipExports(ModalScreen[None]):
         self.folder = folder.resolve()
         self.rows: list[dict[str, Any]] = []
         self.mode = "gif"
+        self.source_mode = "saved"
+        self.original_path: str | None = None
         self.policy = "keep"
         self.supported = False
         self.running = False
@@ -55,13 +64,19 @@ class ClipExports(ModalScreen[None]):
             with Horizontal(classes="export-buttons"):
                 yield Button("Format: GIF", id="export-mode")
                 yield Button("Existing: keep", id="export-policy")
-                yield Button("Preview selected clip", id="export-preview")
+                yield Button("Source: Saved clip", id="export-source")
+                yield Button("Preview saved clip", id="export-preview")
                 yield Button("Preview first frame", id="export-frame")
             yield Label("Start seconds / End seconds (blank = full clip)")
             yield Input("0", id="export-start")
             yield Input(placeholder="Full clip", id="export-end")
-            yield Label("GIF width (64-1920)")
-            yield Input("480", id="export-width")
+            with Horizontal(id="export-settings"):
+                with Vertical():
+                    yield Label("GIF max width (64-1920)")
+                    yield Input(str(GIF_WIDTH), id="export-width", type="integer")
+                with Vertical():
+                    yield Label("Sticker quality floor (1-90)")
+                    yield Input(str(STICKER_QUALITY_FLOOR), id="export-floor", type="integer")
             yield Static("Loading clips…", id="export-status", markup=False)
             with Horizontal(classes="export-buttons"):
                 yield Button("Review conversion", id="export-run", variant="primary")
@@ -77,6 +92,9 @@ class ClipExports(ModalScreen[None]):
     async def load(self) -> None:
         try:
             self.rows = await asyncio.to_thread(load_clips, self.folder)
+            manifest = await asyncio.to_thread(read_manifest, self.folder) or {}
+            original = manifest.get("input_path")
+            self.original_path = original if isinstance(original, str) else None
             self.supported = await asyncio.to_thread(sticker_supported)
             selection = self.query_one("#clip-selection", SelectionList)
             for row in self.rows:
@@ -118,9 +136,16 @@ class ClipExports(ModalScreen[None]):
             raise ValueError("Select at least one clip.")
         start = float(self.query_one("#export-start", Input).value)
         raw_end = self.query_one("#export-end", Input).value.strip()
-        width = int(self.query_one("#export-width", Input).value)
+        width = GIF_WIDTH
+        if self.mode != "sticker":
+            width = int(self.query_one("#export-width", Input).value)
         if not 64 <= width <= 1920:
             raise ValueError("GIF width must be 64-1920")
+        floor = STICKER_QUALITY_FLOOR
+        if self.mode != "gif":
+            floor = int(self.query_one("#export-floor", Input).value)
+        if not 1 <= floor <= 90:
+            raise ValueError("Sticker quality floor must be 1-90")
         result = []
         for row in self.rows:
             if row["index"] not in selected:
@@ -139,6 +164,13 @@ class ClipExports(ModalScreen[None]):
                         end=end,
                         width=width,
                         policy=self.policy,
+                        source_mode=self.source_mode,
+                        **(
+                            {"source_path": self.original_path}
+                            if self.source_mode == "original"
+                            else {}
+                        ),
+                        **({"quality_floor": floor} if kind == "sticker" else {}),
                     )
                 )
         return result
@@ -167,6 +199,18 @@ class ClipExports(ModalScreen[None]):
                 label = {"gif": "GIF", "sticker": "WhatsApp Sticker", "both": "Both"}
                 event.button.label = label[self.mode]
                 self.changed()
+            elif name == "export-source":
+                if self.source_mode == "saved":
+                    if not self.original_path:
+                        raise ValueError("Original source is not recorded for this job.")
+                    self.source_mode = "original"
+                    event.button.label = "Source: Original (HQ)"
+                    self.status(f"Will check original source: {self.original_path}")
+                else:
+                    self.source_mode = "saved"
+                    event.button.label = "Source: Saved clip"
+                    self.status("Will export from the verified saved clip.")
+                self.changed()
             elif name == "export-policy":
                 policies = ["keep", "replace", "copy"]
                 self.policy = policies[(policies.index(self.policy) + 1) % 3]
@@ -190,14 +234,19 @@ class ClipExports(ModalScreen[None]):
                 else:
                     self.pending = requests
                     self.status(
-                        "Confirm: "
-                        + "; ".join(
-                            f"#{r['index']} {r['kind']} {r['start']:.2f}-{r['end']:.2f}s"
+                        "Review these ranges\n"
+                        + "\n".join(
+                            f"#{r['index']} {r['kind']} {r['start']:g} to {r['end']:g}s"
                             for r in requests
+                        )
+                        + (
+                            f"\nOriginal (HQ) · {self.original_path}"
+                            if self.source_mode == "original"
+                            else "\nSource · Saved clip"
                         )
                     )
                     event.button.label = "Confirm conversion"
-        except (ValueError, OSError, KeyError, TypeError) as error:
+        except (ClipForgeError, ValueError, OSError, KeyError, TypeError) as error:
             self.status(str(error))
 
     @work(exclusive=True, group="preview", exit_on_error=False)
@@ -212,7 +261,9 @@ class ClipExports(ModalScreen[None]):
             validate_range(row["duration_us"] / 1e6, start, row["duration_us"] / 1e6, "gif")
             args = ["ffplay", "-loglevel", "error", "-ss", f"{start:.6f}"]
             args += ["-an", "-vf", "select=eq(n\\,0)"] if first_frame else ["-autoexit"]
-            process = await asyncio.create_subprocess_exec(*args, str(row["file"]))
+            process = await asyncio.create_subprocess_exec(
+                *args, *LOCAL_MEDIA_OPTIONS, str(row["file"])
+            )
             if await process.wait():
                 self.status(
                     "Preview failed. Check that ffplay and a graphical display are available."
