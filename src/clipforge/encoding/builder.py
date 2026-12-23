@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from clipforge.core.config import ProfileName
+from clipforge.core.constants import MIB
 from clipforge.encoding.profiles import (
     calculate_keyframe_interval,
     calculate_lag_in_frames,
@@ -202,6 +203,14 @@ def build_encode_command(
         [
             "-progress",
             "pipe:1",
+            "-map_metadata",
+            "-1",
+            "-map_metadata:s",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-fs",
+            str(64 * MIB),
             "-f",
             "webm",
             _defend_path(output_part_path),
