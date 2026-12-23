@@ -9,6 +9,7 @@ from pathlib import Path
 
 from clipforge.core.constants import MAX_CLIP_SIZE_BYTES
 from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS, FFprobeError, run_ffprobe
+from clipforge.utils.subprocesses import run_bounded
 
 
 @dataclass(frozen=True)
@@ -225,10 +226,12 @@ def deep_verify_clip(path: Path, max_size_bytes: int = MAX_CLIP_SIZE_BYTES) -> C
         "-",
     ]
     try:
-        decoded = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=300)
+        decoded = run_bounded(argv, timeout=300, stdout_limit=0)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return replace(result, valid=False, errors=[f"decode failed: {exc}"])
     if decoded.returncode or decoded.stderr.strip():
-        detail = decoded.stderr.strip()[-2000:] or f"exit code {decoded.returncode}"
+        detail = decoded.stderr.decode(errors="replace").strip()[-2000:] or (
+            f"exit code {decoded.returncode}"
+        )
         return replace(result, valid=False, errors=[f"decode failed: {detail}"])
     return result
