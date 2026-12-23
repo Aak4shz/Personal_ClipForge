@@ -138,9 +138,9 @@ def test_recovery_reuses_verified_clip_at_publication(tmp_path: Path, after_rena
             stderr_tail="",
         )
 
-    def interrupt_publish(src: Path, dst: Path) -> None:
+    def interrupt_publish(src: Path, dst: Path, *, replace: bool = True) -> None:
         if dst != final or after_rename:
-            atomic_publish(src, dst)
+            atomic_publish(src, dst, replace=replace)
         if dst == final:
             raise RuntimeError("simulated stop during publication")
 
