@@ -80,7 +80,7 @@ def test_private_permissions_and_db(tmp_path: Path) -> None:
     db_path.chmod(0o640)
     _connect(db_path).close()
     assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o750
-    assert stat.S_IMODE(db_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
 
 
 def test_database_and_logs_reject_unsafe_paths(tmp_path: Path) -> None:
@@ -172,12 +172,12 @@ def test_log_bounds_rotation_and_permissions(tmp_path: Path) -> None:
     logger, close_fn = configure_job_logger(log_dir, job_id=7)
     try:
         assert stat.S_IMODE(log_dir.stat().st_mode) == 0o750
-        assert stat.S_IMODE(app_log.stat().st_mode) == 0o640
+        assert stat.S_IMODE(app_log.stat().st_mode) == 0o600
         handler = logger.handlers[0]
         assert isinstance(handler, logging.handlers.RotatingFileHandler)
         handler.doRollover()
         assert stat.S_IMODE(app_log.stat().st_mode) == 0o600
-        assert stat.S_IMODE((log_dir / "application.log.1").stat().st_mode) == 0o640
+        assert stat.S_IMODE((log_dir / "application.log.1").stat().st_mode) == 0o600
     finally:
         close_fn()
 
