@@ -96,6 +96,7 @@ def run_encode(
     clip_duration_seconds: float = 10.0,
     timeout_factor: float = 20.0,
     timeout: float | None = None,
+    max_ram_mb: int | None = None,
     on_progress: Callable[[ProgressFrame], None] | None = None,
     is_analysis_pass: bool = False,
 ) -> EncodeResult:
@@ -108,6 +109,7 @@ def run_encode(
         timeout_factor: Factor for watchdog timeout = max(60s, duration * factor).
         timeout: Explicit stall timeout in seconds. A pass has at most triple the stall
             timeout in wall-clock time, capped at one hour.
+        max_ram_mb: Stop a running encoder when its sampled RSS exceeds this limit.
         on_progress: Optional callback invoked whenever a progress frame is parsed.
         is_analysis_pass: If True, command writes to null and does not produce output_part_path.
 
@@ -178,6 +180,7 @@ def run_encode(
     t_out.start()
     t_err.start()
     peak_ram_mb = 0.0
+    memory_limited = False
     try:
         # Poll for completion instead of blocking: tick the watchdog whenever
         # a progress frame arrives, and treat a stall as a timeout so a dead
@@ -188,8 +191,9 @@ def run_encode(
                 peak_ram_mb = rss_mb
             if proc.poll() is not None:
                 break
-            if time.monotonic() >= deadline or stall.is_stalled():
-                is_timeout = True
+            memory_limited = max_ram_mb is not None and rss_mb is not None and rss_mb > max_ram_mb
+            if memory_limited or time.monotonic() >= deadline or stall.is_stalled():
+                is_timeout = not memory_limited
                 _kill_process_group(proc, signal.SIGTERM)
                 try:
                     proc.wait(timeout=5.0)
@@ -216,6 +220,9 @@ def run_encode(
     raw_stderr = "".join(stderr_chunks)
     stderr_tail = _extract_stderr_tail(raw_stderr)
     exit_code = proc.returncode if proc.returncode is not None else -1
+    if memory_limited:
+        stderr_tail = f"FFmpeg memory limit exceeded ({max_ram_mb} MiB)"
+        exit_code = 1
 
     # Check output file status
     if is_analysis_pass:
