@@ -9,6 +9,7 @@ mutation happens (the transaction rule).
 from __future__ import annotations
 
 import contextlib
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -31,7 +32,11 @@ from clipforge.encoding.runner import detect_vaapi_device, run_encode
 from clipforge.encoding.verify import verify_clip
 from clipforge.manager.classifier import FaultClass, classify
 from clipforge.manager.locks import JobLock
-from clipforge.manager.recovery import recover_publications, validate_saved_boundaries
+from clipforge.manager.recovery import (
+    has_verified_file,
+    recover_publications,
+    validate_saved_boundaries,
+)
 from clipforge.monitoring.counters import assert_counter_invariant
 from clipforge.monitoring.logs import bound_stderr_tail, configure_job_logger
 from clipforge.monitoring.sampler import (
@@ -82,7 +87,7 @@ from clipforge.storage.repo import (
 )
 from clipforge.storage.schema import init_schema
 from clipforge.utils.atomic import atomic_publish
-from clipforge.utils.hashing import fingerprint, sha256_file
+from clipforge.utils.hashing import fingerprint, sha256_file, source_version
 from clipforge.utils.paths import validate_output_dir
 
 
@@ -228,6 +233,8 @@ def _run_job_locked(
         db_path = config.paths.database
 
     job_started_at = time.monotonic()
+    source_file = plan.input_path.resolve()
+    checked_source = source_version(source_file)
     processing_snapshot = config.processing.model_dump()
     processing_snapshot["clip_duration_seconds"] = plan.clip_duration_us / 1_000_000.0
     config_snapshot = {
@@ -241,7 +248,6 @@ def _run_job_locked(
             "start_us": plan.source_start_us,
             "end_us": plan.source_start_us + plan.total_duration_us,
         },
-        "input_fingerprint": fingerprint(plan.input_path),
     }
 
     # Ensure schema exists before any DB write (RULE-22)
@@ -264,6 +270,7 @@ def _run_job_locked(
                 fix="resume the existing job or choose a different output folder",
             )
         existing: list[dict[str, object]] = []
+        config_snapshot["input_fingerprint"] = fingerprint(source_file)
     else:
         if len(owners) != 1 or owners[0][:2] != (job_id, plan.input_path.resolve()):
             raise UsageError(
@@ -336,7 +343,7 @@ def _run_job_locked(
         if row["state"] in terminal_states
     ]
     finished = {c.index for c in clip_results}
-    existing_by_index = {row["index"] for row in existing}
+    existing_by_index = {row["index"]: row for row in existing}
     counts = Counter(c.state for c in clip_results)
     failure_states = (ClipState.FAILED, ClipState.FAILED_SIZE, ClipState.FAILED_LIMIT)
     padding = max(4, len(str(plan.clip_count)))
@@ -569,6 +576,7 @@ def _run_job_locked(
                         output_part_path=part_path,
                         clip_duration_seconds=clip_duration_sec,
                         timeout=timeout,
+                        max_ram_mb=config.performance.max_ram_mb,
                         on_progress=_progress_cb,
                         is_analysis_pass=True,
                     )
@@ -675,6 +683,7 @@ def _run_job_locked(
                     output_part_path=part_path,
                     clip_duration_seconds=clip_duration_sec,
                     timeout=timeout,
+                    max_ram_mb=config.performance.max_ram_mb,
                     on_progress=_progress_cb,
                 )
                 if is_two_pass:
@@ -959,9 +968,35 @@ def _run_job_locked(
             is_pub = clip_state in (ClipState.COMPLETED, ClipState.NEEDS_REVIEW)
             pub_path = final_path if is_pub else None
             digest = sha256_file(part_path) if is_pub else None
+            replace_existing = False
             if is_pub:
                 if on_clip_phase:
                     on_clip_phase(clip_idx, "publishing", attempt_number)
+                if source_version(source_file) != checked_source:
+                    raise UsageError(what=f"source changed during encoding: {source_file}")
+                if final_path.exists() or final_path.is_symlink():
+                    previous = existing_by_index.get(clip_idx)
+                    replace_existing = previous is not None and has_verified_file(
+                        final_path, previous
+                    )
+                    if not replace_existing:
+                        if (
+                            previous is None
+                            or previous.get("sha256") is not None
+                            or Path(str(previous.get("output_path"))).name != final_path.name
+                            or final_path.is_symlink()
+                            or not final_path.is_file()
+                            or final_path.stat().st_size != previous.get("size_bytes")
+                        ):
+                            raise UsageError(
+                                what=f"cannot publish clip onto an existing file: {final_path}",
+                                fix="move the conflicting file to a safe location before resuming",
+                            )
+                        # Preserve the previous output of older jobs without a digest.
+                        quarantine = Path(
+                            tempfile.mkdtemp(prefix=".clipforge-quarantine-", dir=output_dir)
+                        )
+                        final_path.rename(quarantine / final_path.name)
                 atomic_publish(part_path, ready_path)
             update_clip_state(
                 db_path,
@@ -984,7 +1019,13 @@ def _run_job_locked(
             )
 
             if is_pub:
-                atomic_publish(ready_path, final_path)
+                try:
+                    atomic_publish(ready_path, final_path, replace=replace_existing)
+                except FileExistsError as exc:
+                    raise UsageError(
+                        what=f"cannot publish clip onto an existing file: {final_path}",
+                        fix="move the conflicting file to a safe location before resuming",
+                    ) from exc
 
             result = ClipResult(
                 index=clip_idx,
