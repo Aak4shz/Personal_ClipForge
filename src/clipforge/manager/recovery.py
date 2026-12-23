@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from clipforge.core.config import ClipForgeConfig, default_config_path, load_config
-from clipforge.core.constants import ClipState, JobState
+from clipforge.core.constants import MAX_CLIP_SIZE_BYTES, ClipState, JobState
 from clipforge.core.errors import UsageError
 from clipforge.manager.locks import JobLock
 from clipforge.planner.plan import JobPlan, plan_job
@@ -50,7 +50,7 @@ def _published_path(output_dir: Path, clip: dict[str, object]) -> Path | None:
     return None
 
 
-def _has_verified_file(path: Path | None, clip: dict[str, object]) -> bool:
+def has_verified_file(path: Path | None, clip: dict[str, object]) -> bool:
     digest = clip.get("sha256")
     return (
         path is not None
@@ -58,7 +58,8 @@ def _has_verified_file(path: Path | None, clip: dict[str, object]) -> bool:
         and bool(digest)
         and not path.is_symlink()
         and path.is_file()
-        and 0 < path.stat().st_size == clip["size_bytes"]
+        and 0 < path.stat().st_size <= MAX_CLIP_SIZE_BYTES
+        and path.stat().st_size == clip["size_bytes"]
         and sha256_file(path) == digest
     )
 
@@ -72,7 +73,7 @@ def unverified_published_clips(
         if clip["state"] not in PUBLISHED_STATES:
             continue
         try:
-            if not _has_verified_file(_published_path(output_dir, clip), clip):
+            if not has_verified_file(_published_path(output_dir, clip), clip):
                 invalid.append(clip)
         except OSError as exc:
             raise UsageError(
@@ -193,17 +194,21 @@ def recover_publications(output_dir: Path, clips: list[dict[str, object]]) -> No
                 fix="restore the original work directory before resuming",
             )
         if staged.is_file():
-            expected_hash = clip.get("sha256")
-            if (
-                not expected_hash
-                or staged.stat().st_size != clip["size_bytes"]
-                or sha256_file(staged) != expected_hash
-            ):
+            if not has_verified_file(staged, clip):
                 raise UsageError(
                     what=f"staged clip integrity check failed: {staged}",
                     fix="restore the verified staged clip before resuming",
                 )
-            atomic_publish(staged, final)
+            if has_verified_file(final, clip):
+                staged.unlink()
+                continue
+            try:
+                atomic_publish(staged, final, replace=False)
+            except FileExistsError as exc:
+                raise UsageError(
+                    what=f"cannot recover clip onto an existing file: {final}",
+                    fix="move the conflicting file to a safe location before resuming",
+                ) from exc
 
 
 def prepare_resume(
