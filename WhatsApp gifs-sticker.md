@@ -1,13 +1,13 @@
 # From video clips to WhatsApp GIFs and stickers
 
-Split the source videos first. Open the finished job, pick the clips worth sharing, and export each one as a GIF, an animated WhatsApp sticker, or both. ClipForge uses the saved clip for conversion, so the animation shows the same cut you reviewed.
+Split the source videos first. Open the finished job, pick the clips worth sharing, and export each one as a GIF, an animated WhatsApp sticker, or both. **Saved clip** uses the verified WebM. Select **Source: Original (HQ)** to encode the same time range directly from the original video. Review shows the original path before conversion. The path must still point to a local file that matches the job’s stored fingerprint. For files over 3 MiB the fingerprint samples three parts of the file. If the original is unavailable or changed, select **Saved clip** to export the verified WebM.
 
 ## How it works in the terminal
 
 1. Open ClipForge, choose one or more videos, and split them into clips. Start with the usual 10-second duration. People who already have a finished job can start from **Jobs**.
-2. Open the job and choose **Clips**. Show the clip number, its time range in the source video, its duration, and whether the file is available. Let the user open a clip in their media player before selecting it.
-3. Select one or several finished clips and choose **Convert**. Offer **GIF**, **WhatsApp Sticker**, and **Both**. Use the full clip when it fits the export format. If a sticker clip is longer than 10 seconds, ask the user to pick the portion to keep and show the chosen range before exporting.
-4. Show the result for each file with its name, duration, size, and path. Keep failed or stopped exports visible so the user can retry them from the same job.
+2. Open the job and choose **GIF / Stickers**. Select finished clips with Space. The list shows where each clip starts in the original, and the Start and End fields are relative to each clip.
+3. Choose **GIF**, **WhatsApp Sticker**, or **Both**, then review and confirm. For stickers, select at most 10 seconds.
+4. The result shows the file path, source mode, decoded dimensions, average FPS, duration, byte size, and palette or WebP quality setting. Use **Retry unsuccessful** to rerun a failed or stopped export.
 
 ```mermaid
 flowchart TD
@@ -37,21 +37,21 @@ WhatsApp's sample pack validator puts the byte limit at 512,000, requires at lea
 
 ## Framing the sticker
 
-The first version should fit the whole picture in the square. A 1920 × 1080 frame scales to 512 × 288, leaving 112 pixels of transparent padding above and below. Portrait clips get padding at the sides. This keeps faces and subtitles in frame. Apply the clip's display orientation before scaling so a phone video stays upright.
+The export fits the whole picture in the square. A 1920 × 1080 frame scales to 512 × 288, leaving 112 pixels of transparent padding above and below. Portrait clips get padding at the sides. FFmpeg applies display orientation and the pixel aspect ratio so phone footage stays upright and anamorphic footage keeps its proportions.
 
 ![A landscape frame fitted to a square canvas, with a 288-pixel image centered between two 112-pixel transparent bands.](docs/assets/whatsapp-sticker-framing.png)
 
 ## Fitting real footage into 500 KB
 
-A quiet shot can fit at settings that are too expensive for ten seconds of gameplay or handheld footage. Start with a modest output frame rate and keep the chosen duration. Try lower frame rates and WebP quality settings in a fixed order, checking the bytes after each attempt. Stop when a candidate passes or the retry budget runs out.
+A quiet shot can fit at settings that are too expensive for ten seconds of gameplay or handheld footage. Sticker export starts at up to 15 FPS and WebP quality 90. It tries lower frame rates and compression settings when needed, holding quality at or above **Sticker quality floor** (60 by default). The selected duration stays fixed within the format’s timing precision. On busy footage, a 2–3-second selection gives each frame more of the 500 KB budget.
 
 If the file still exceeds the limit at a usable quality, ask the user to pick a shorter section and show the chosen range before encoding. Preview the first frame too, since WhatsApp returns to it when the animation finishes looping. Report an export as complete only after decoding it and checking its dimensions, frame timings, total duration, and file size. [WhatsApp animation guidance](https://github.com/WhatsApp/stickers/blob/main/Android/README.md#sticker-art-and-app-requirements)
 
-For a GIF, scale the video to the selected dimensions and build a palette from the frames being exported. Show the resulting size so the user can decide whether to make a smaller copy before sharing. FFmpeg already has the palette filters for GIFs. The installed build's animated WebP support should be checked before enabling sticker conversion. [FFmpeg GIF palette filters](https://ffmpeg.org/ffmpeg-filters.html#palettegen) · [FFmpeg WebP codec documentation](https://ffmpeg.org/ffmpeg-codecs.html#libwebp)
+GIF uses a maximum width of 960 pixels by default, adjustable up to 1920, and caps the frame rate at 20 FPS. Smaller sources keep their resolution, and slower sources keep their cadence where the timing permits. Lanczos scaling and a dithered, optimized palette help preserve detail within GIF’s 256-color limit. Two FFmpeg passes build and apply the palette with separate frame streams, which avoids buffering the full selection. Tagged PQ or HLG footage is tone-mapped to SDR with FFmpeg’s `zscale` and `tonemap` filters. [FFmpeg GIF palette filters](https://ffmpeg.org/ffmpeg-filters.html#palettegen) · [FFmpeg WebP codec documentation](https://ffmpeg.org/ffmpeg-codecs.html#libwebp)
 
 ## Saving files and handling failures
 
-Keep conversion outputs beside the finished clips. Giving each export the same clip number makes it easy to find the video later.
+Keep conversion outputs beside the finished clips. When testing new settings against an old export, choose Copy or Replace rather than Keep (which deliberately retains the old file). Giving each export the same clip number makes it easy to find the video later.
 
 ```text
 family-video/
