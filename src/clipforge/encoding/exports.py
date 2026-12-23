@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
+import io
 import math
+import os
 import subprocess
 import tempfile
 import threading
@@ -14,52 +15,46 @@ from typing import Any
 
 from PIL import Image
 
+from clipforge.core.constants import MAX_CLIP_SIZE_BYTES
 from clipforge.core.errors import ClipForgeError
 from clipforge.manager.locks import JobLock
 from clipforge.probe.ffprobe import LOCAL_MEDIA_OPTIONS, run_ffprobe
 from clipforge.probe.metadata import normalize
+from clipforge.storage.job_metadata import read_bounded_json
 from clipforge.storage.manifest import manifest_clips, read_manifest
 from clipforge.utils.atomic import atomic_publish, atomic_write_json
-from clipforge.utils.hashing import fingerprint, fingerprints_match, sha256_file
+from clipforge.utils.hashing import sha256_file, source_matches, source_version
+from clipforge.utils.paths import open_regular_file
+from clipforge.utils.subprocesses import CommandStopped, run_bounded
 
 GIF_WIDTH = 960
 STICKER_QUALITY_FLOOR = 60
 STICKER_MAX_BYTES = 512_000
+GIF_MAX_BYTES = 256 * 1024 * 1024
+GIF_MAX_HEIGHT = 4320
+GIF_MAX_FRAMES = 72_000
 
 
 class ExportStopped(Exception):
     """The user stopped conversion."""
 
 
-def run_command(args: list[str], stop: threading.Event) -> bytes:
-    if stop.is_set():
-        raise ExportStopped()
-    with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(args, stdout=errors, stderr=errors, stdin=subprocess.DEVNULL)
-        try:
-            while process.poll() is None:
-                if stop.wait(0.1):
-                    raise ExportStopped()
-            size = errors.seek(0, 2)
-            errors.seek(max(0, size - 12000))
-            output = errors.read()
-            if process.returncode:
-                raise ValueError(output.decode(errors="replace"))
-            return output
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+def run_command(args: list[str], stop: threading.Event, *, timeout: float = 600) -> bytes:
+    try:
+        result = run_bounded(args, timeout=timeout, stop=stop, stdout_limit=256 * 1024)
+    except CommandStopped:
+        raise ExportStopped() from None
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Media operation exceeded its {timeout:g}-second time limit.") from error
+    if result.returncode:
+        raise ValueError(result.stderr[-12000:].decode(errors="replace"))
+    return result.stdout
 
 
 def sticker_supported() -> bool:
     try:
         return b"libwebp_anim" in run_command(
-            ["ffmpeg", "-hide_banner", "-encoders"], threading.Event()
+            ["ffmpeg", "-hide_banner", "-encoders"], threading.Event(), timeout=10
         )
     except (OSError, ValueError):
         return False
@@ -78,13 +73,15 @@ def load_clips(folder: Path, only: int | None = None) -> list[dict[str, Any]]:
             error = "Not a completed clip"
         elif not name or path.is_symlink() or not path.is_file():
             error = "Missing or unsafe file"
+        elif not 0 < path.stat().st_size <= MAX_CLIP_SIZE_BYTES:
+            error = "Saved clip exceeds the size limit or is empty"
         elif not row.get("sha256") or sha256_file(path) != row["sha256"]:
             error = "Changed file or missing verification hash"
         result.append(dict(row, index=index, file=path, availability=error or "Available"))
     return result
 
 
-def original_source(folder: Path) -> Path:
+def original_source(folder: Path) -> tuple[Path, tuple[int, int, int, int, int]]:
     """Resolve the recorded original only on an explicitly requested export."""
     manifest = read_manifest(folder) or {}
     raw = manifest.get("input_path")
@@ -95,10 +92,10 @@ def original_source(folder: Path) -> Path:
     source = Path(raw)
     if not source.is_absolute() or not source.is_file() or source.resolve() != source:
         raise ValueError("Original video is missing or unsafe; select Saved clip.")
-    before = _source_stat(source)
-    if not fingerprints_match(stored, fingerprint(source)) or _source_stat(source) != before:
+    before = source_version(source)
+    if not source_matches(source, stored) or source_version(source) != before:
         raise ValueError("Original video has changed; select Saved clip.")
-    return source
+    return source, before
 
 
 def validate_range(duration: float, start: float, end: float, kind: str) -> None:
@@ -114,28 +111,49 @@ def validate_range(duration: float, start: float, end: float, kind: str) -> None
 def validate_animation(
     path: Path, kind: str, expected: float | None, stop: threading.Event | None = None
 ) -> dict[str, Any]:
-    size = path.stat().st_size
-    if kind == "sticker" and size > STICKER_MAX_BYTES:
-        raise ValueError("Sticker exceeds 500 KB; choose a shorter range.")
+    is_sticker = kind == "sticker"
+    limit = STICKER_MAX_BYTES if is_sticker else GIF_MAX_BYTES
+    oversize = (
+        "Sticker exceeds 500 KB; choose a shorter range."
+        if is_sticker
+        else "GIF exceeds 256 MiB; choose a shorter range."
+    )
     total_ms = 0
-    with Image.open(path, formats=["WEBP" if kind == "sticker" else "GIF"]) as image:
-        width, height = image.size
-        if kind == "sticker" and (width, height) != (512, 512):
-            raise ValueError("Sticker must be 512 x 512")
-        frames = getattr(image, "n_frames", 1)
-        if frames < 2 or image.info.get("loop") != 0:
-            raise ValueError("Output must contain at least two frames and loop forever.")
-        for index in range(frames):
-            if stop is not None and stop.is_set():
-                raise ExportStopped()
-            image.seek(index)
-            image.load()
-            delay = int(image.info.get("duration", 0))
-            if delay < 8:
-                raise ValueError("Invalid frame duration")
-            total_ms += delay
-    if kind == "sticker" and total_ms > 10_000:
-        raise ValueError("Sticker exceeds ten seconds")
+    frames = 0
+    with open_regular_file(path) as file:
+        size = os.fstat(file.fileno()).st_size
+        if size > limit:
+            raise ValueError(oversize)
+        webp = file.read(limit + 1) if is_sticker else b""
+        if len(webp) > limit:
+            raise ValueError(oversize)
+        with Image.open(
+            io.BytesIO(webp) if is_sticker else file, formats=["WEBP" if is_sticker else "GIF"]
+        ) as image:
+            width, height = image.size
+            while True:
+                if stop is not None and stop.is_set():
+                    raise ExportStopped()
+                try:
+                    image.seek(frames)
+                except EOFError:
+                    break
+                if is_sticker and image.size != (512, 512):
+                    raise ValueError("Sticker must be 512 x 512")
+                if not is_sticker and (
+                    image.width > 1920 or image.height > GIF_MAX_HEIGHT or frames >= GIF_MAX_FRAMES
+                ):
+                    raise ValueError("GIF exceeds the frame or canvas limit.")
+                image.load()
+                delay = int(image.info.get("duration", 0))
+                if delay < 8:
+                    raise ValueError("Invalid frame duration")
+                frames += 1
+                total_ms += delay
+                if is_sticker and total_ms > 10_000:
+                    raise ValueError("Sticker exceeds ten seconds")
+            if frames < 2 or image.info.get("loop") != 0:
+                raise ValueError("Output must contain at least two frames and loop forever.")
     total = total_ms / 1000
     if expected is not None and abs(total - expected) > 0.02:
         raise ValueError("Decoded duration differs from selected range")
@@ -151,13 +169,12 @@ def validate_animation(
 
 def read_results(folder: Path) -> dict[str, Any]:
     path = folder / "exports.json"
-    if path.is_symlink():
-        raise ValueError("Unsafe export history")
-    if not path.exists():
+    try:
+        data = read_bounded_json(path, 8 * 1024 * 1024)
+    except FileNotFoundError:
         return {}
-    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
-        raise ValueError("Unsafe export history")
-    data = json.loads(path.read_text())
+    except (OSError, RecursionError, ValueError) as error:
+        raise ValueError(f"Unsafe export history: {error}") from error
     if not isinstance(data, dict) or any(not isinstance(v, dict) for v in data.values()):
         raise ValueError("Invalid export history")
     for key, record in data.items():
@@ -262,11 +279,6 @@ def result_text(record: dict[str, Any]) -> str:
     return " · ".join([title, status, path.name, *details]) + f"\n{path}"
 
 
-def _source_stat(source: Path) -> tuple[int, int, int, int, int]:
-    stat = source.stat(follow_symlinks=False)
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
 def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
     if stop.is_set():
         raise ExportStopped()
@@ -286,11 +298,12 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
     seek_us = round(start * 1_000_000)
     duration_us = round(end * 1_000_000) - seek_us
     if source_mode == "original":
-        source = original_source(folder)
+        source, checked_source = original_source(folder)
         if request.get("source_path", str(source)) != str(source):
             raise ValueError("Recorded original path changed. Review the export again.")
         seek_us += row["start_us"]
-    source_stat = _source_stat(source)
+    else:
+        checked_source = source_version(source)
     width = request.get("width", GIF_WIDTH)
     if type(width) is not int or not 64 <= width <= 1920:
         raise ValueError("GIF width must be between 64 and 1920")
@@ -317,8 +330,13 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
         while target.exists() or target.is_symlink():
             target = base.with_stem(f"{base.stem}_{number}")
             number += 1
+    recorded_input = (read_manifest(folder) or {}).get("input_path")
+    if isinstance(recorded_input, str) and target.resolve() == Path(recorded_input).resolve():
+        raise ValueError("The export destination is the original video. Choose Copy.")
     try:
-        video = normalize(run_ffprobe(source), source).primary_video
+        video = normalize(run_ffprobe(source, stop=stop), source).primary_video
+    except CommandStopped:
+        raise ExportStopped() from None
     except ClipForgeError as error:
         raise ValueError(str(error)) from error
     if video is None:
@@ -368,7 +386,8 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
             sar = "if(gt(sar,0),sar,1)"
             dar = f"(iw*{sar}/ih)"
             if kind == "gif":
-                dims = f"w='max(1,trunc(min({width},min(iw,iw*{sar}))))':h='max(1,round(ow/{dar}))'"
+                limit = f"min({width},{GIF_MAX_HEIGHT}*{dar})"
+                dims = f"w='max(1,trunc(min({limit},min(iw,iw*{sar}))))':h='max(1,round(ow/{dar}))'"
             else:
                 dims = f"w='max(1,round(512*min(1,{dar})))':h='max(1,round(512/max(1,{dar})))'"
             graph += f",scale={dims}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
@@ -379,7 +398,21 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
                     "matrix=gbr:range=full,format=gbrp"
                 )
             graph += ",format=bgra"
-            encode = ["-an", "-sn", "-dn", "-frames:v", str(frames), "-loop", "0"]
+            encode = [
+                "-an",
+                "-sn",
+                "-dn",
+                "-map_metadata",
+                "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-frames:v",
+                str(frames),
+                "-loop",
+                "0",
+            ]
             if kind == "gif":
                 # A split/palette graph queues video until it has seen the entire range.
                 palette = str(Path(temp) / "palette.png")
@@ -414,6 +447,8 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
                     "paletteuse=dither=sierra2_4a:diff_mode=rectangle[out]",
                     "-map",
                     "[out]",
+                    "-fs",
+                    str(GIF_MAX_BYTES),
                 ]
             else:
                 graph += ",pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
@@ -435,9 +470,7 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
             if kind == "sticker" and candidate.stat().st_size > STICKER_MAX_BYTES:
                 continue
             details = validate_animation(candidate, kind, float(seconds), stop)
-            if _source_stat(source) != source_stat or (
-                source_mode == "original" and original_source(folder) != source
-            ):
+            if source_version(source) != checked_source:
                 raise ValueError("Source changed during export. Review the export again.")
             if stop.is_set():
                 raise ExportStopped()
