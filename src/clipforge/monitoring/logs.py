@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from io import TextIOWrapper
 from logging.handlers import RotatingFileHandler
@@ -26,6 +27,16 @@ class _PrivateRotatingFileHandler(RotatingFileHandler):
             errors=self.errors,
             opener=open_private_file,
         )
+
+
+def escape_controls(text: str) -> str:
+    """Render media diagnostics as text, including when a filename contains a newline."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda match: ascii(match[0])[1:-1], text)
+
+
+class _OneLineFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return escape_controls(super().format(record))
 
 
 def bound_stderr_tail(stderr: str, max_bytes: int = _DB_STDERR_MAX_BYTES) -> str:
@@ -54,7 +65,7 @@ def configure_job_logger(log_dir: Path, job_id: int) -> tuple[logging.Logger, Ca
         logger.removeHandler(existing)
         existing.close()
 
-    formatter = logging.Formatter(_LOG_FORMAT)
+    formatter = _OneLineFormatter(_LOG_FORMAT)
 
     def _close() -> None:
         for h in list(logger.handlers):
