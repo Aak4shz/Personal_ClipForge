@@ -23,6 +23,7 @@ _TRANSIENT_PATTERNS: tuple[str, ...] = (
 # Patterns that mean this clip itself is bad and will never succeed (RULE-14:
 # permanent errors are never retried).
 _PERMANENT_CLIP_PATTERNS: tuple[str, ...] = (
+    "memory limit exceeded",
     "invalid data found when processing input",
     "could not find codec parameters",
     "invalid stream specifier",
