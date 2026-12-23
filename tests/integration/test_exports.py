@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
-from textual.widgets import Button, Input, SelectionList
+from textual.widgets import Input, RichLog, SelectionList, Static
 
 from clipforge.encoding.exports import (
     convert,
@@ -21,7 +21,7 @@ from clipforge.encoding.exports import (
 from clipforge.storage.manifest import write_manifest
 from clipforge.tui.app import ClipForgeTUI
 from clipforge.tui.exports import ClipExports
-from clipforge.utils.hashing import sha256_file
+from clipforge.utils.hashing import fingerprint, sha256_file
 
 
 def make_saved(folder: Path, size: str, seconds: int) -> Path:
@@ -67,6 +67,26 @@ def saved(tmp_path: Path) -> Path:
 
 def request(kind: str = "gif") -> dict[str, Any]:
     return dict(index=1, kind=kind, start=0, end=1, width=160, policy="replace")
+
+
+def record_original(folder: Path, source: Path, start_us: int = 0) -> None:
+    clip = folder / "clip_0001.webm"
+    write_manifest(
+        folder,
+        1,
+        [
+            dict(
+                index=1,
+                state="COMPLETED",
+                start_us=start_us,
+                duration_us=1_000_000,
+                path=str(clip),
+                sha256=sha256_file(clip),
+            )
+        ],
+        input_path=str(source),
+        config_snapshot={"input_fingerprint": fingerprint(source)},
+    )
 
 
 def test_real_both(saved: Path) -> None:
@@ -140,36 +160,48 @@ def test_symlink_output(saved: Path, tmp_path: Path) -> None:
 
 
 def test_tui_controls(saved: Path) -> None:
+    original = saved / "original source.webm"
+    original.write_bytes((saved / "clip_0001.webm").read_bytes())
+    record_original(saved, original)
+    convert(saved, request(), threading.Event())
+
     async def check() -> None:
         app = ClipForgeTUI()
         async with app.run_test(size=(120, 55)) as pilot:
             app.query_one("#output", Input).value = str(saved)
-            app._handle_command("exports")
+            await pilot.click("#exports")
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, ClipExports)
-            try:
-                await screen.workers.wait_for_complete()
-                screen.query_one(SelectionList).select(1)
-                await pilot.pause()
-                screen.query_one("#export-mode", Button).press()
-                await pilot.pause()
-                assert screen.mode == "sticker"
-                screen.query_one("#export-mode", Button).press()
-                await pilot.pause()
-                assert screen.mode == "both"
-                assert len(screen.requests()) == 2
-                screen.query_one("#export-run", Button).press()
-                await pilot.pause()
-                assert screen.pending is not None
-                screen.query_one("#export-run", Button).press()
-                await pilot.pause()
-                await screen.workers.wait_for_complete()
-                assert all(r["state"] == "complete" for r in read_results(saved).values())
-
-            finally:
-                screen.dismiss(None)
-                await pilot.pause()
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=15)
+            screen.query_one(SelectionList).select(1)
+            await pilot.click("#export-mode")
+            assert screen.mode == "sticker"
+            await pilot.pause(0.25)
+            await pilot.click("#export-mode")
+            assert screen.mode == "both"
+            await pilot.click("#export-source")
+            await pilot.click("#export-policy")
+            await pilot.pause(0.25)
+            await pilot.click("#export-policy")
+            screen.query_one("#export-floor", Input).value = "90"
+            screen.query_one("#export-run").scroll_visible(animate=False, immediate=True)
+            await pilot.pause()
+            await pilot.click("#export-run")
+            assert screen.pending is not None
+            assert str(original) in str(screen.query_one("#export-status", Static).content)
+            await pilot.pause(0.25)
+            await pilot.click("#export-run")
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=25)
+            records = read_results(saved)
+            assert all(r["state"] == "complete" for r in records.values())
+            assert all(r["source_mode"] == "original" for r in records.values())
+            assert Path(records["1:gif"]["path"]).name == "clip_0001_1.gif"
+            assert records["1:sticker"]["quality"] == 90
+            log = "\n".join(line.text for line in screen.query_one(RichLog).lines)
+            assert "Original (HQ)" in log
+            assert "15.00 FPS" in log
+            await pilot.press("escape")
 
     asyncio.run(check())
 
@@ -224,3 +256,168 @@ def test_oversize_sticker(tmp_path: Path) -> None:
     path.write_bytes(b"0" * 512001)
     with pytest.raises(ValueError, match="500 KB"):
         validate_animation(path, "sticker", 1)
+
+
+def test_gif_high_quality_does_not_upscale(saved: Path) -> None:
+    export = request()
+    del export["width"]
+    record = convert(saved, export, threading.Event())
+    with Image.open(record["path"]) as image:
+        assert image.size == (160, 90)
+    assert record["fps"] == 15
+
+
+def test_short_sticker_quality_floor(saved: Path) -> None:
+    record = convert(saved, dict(request("sticker"), quality_floor=90), threading.Event())
+    assert record["quality"] == 90
+    assert record["size_bytes"] <= 512000
+    assert (record["width_px"], record["height_px"]) == (512, 512)
+
+
+def test_original_source_hq_and_changed_rejected(saved: Path) -> None:
+    source = saved / "original source.webm"
+    run_command(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:size=640x360:rate=30:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=640x360:rate=30:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=green:size=640x360:rate=30:duration=1",
+            "-filter_complex",
+            "[0:v][1:v][2:v]concat=n=3:v=1:a=0,"
+            "drawbox=x=20:y=20:w=40:h=40:color=white:t=fill:enable='lt(mod(t,0.2),0.1)'",
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "6",
+            str(source),
+        ],
+        threading.Event(),
+    )
+    record_original(saved, source, start_us=1_200_000)
+    export = dict(request(), start=0.2, end=0.8, width=960, source_mode="original")
+    result = convert(saved, export, threading.Event())
+    assert result["source_mode"] == "original"
+    assert (result["width_px"], result["height_px"]) == (640, 360)
+    assert result["duration"] == pytest.approx(0.6, abs=0.01)
+    assert result["fps"] == pytest.approx(20)
+    with Image.open(result["path"]) as image:
+        for frame in range(result["frames"]):
+            image.seek(frame)
+            pixel = image.convert("RGB").getpixel((300, 200))
+            assert isinstance(pixel, tuple)
+            r, g, b = pixel
+            assert b > 200 and r < 40 and g < 40
+    original_result = Path(result["path"]).read_bytes()
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        convert(saved, export, threading.Event())
+    assert Path(result["path"]).read_bytes() == original_result
+    source.unlink()
+    with pytest.raises(ValueError, match="missing"):
+        convert(saved, export, threading.Event())
+
+
+def test_original_missing_identity_fails_without_fallback(saved: Path) -> None:
+    with pytest.raises(ValueError, match="identity"):
+        convert(saved, dict(request(), source_mode="original"), threading.Event())
+
+
+def test_corrupted_original_is_not_published(saved: Path) -> None:
+    source = saved / "corrupt.mp4"
+    source.write_bytes(b"corrupted media")
+    record_original(saved, source)
+    export_batch(saved, [dict(request(), source_mode="original")], threading.Event(), print)
+    assert read_results(saved)["1:gif"]["state"] == "failed"
+    assert not (saved / "gifs/clip_0001.gif").exists()
+
+
+def test_original_rotation_and_sample_aspect_ratio(saved: Path) -> None:
+    wide = saved / "wide pixels.mp4"
+    source = saved / "rotated original.mp4"
+    stop = threading.Event()
+    run_command(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(saved / "clip_0001.webm"),
+            "-vf",
+            "setsar=2",
+            "-c:v",
+            "libx264",
+            str(wide),
+        ],
+        stop,
+    )
+    run_command(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-display_rotation:v:0",
+            "90",
+            "-i",
+            str(wide),
+            "-c",
+            "copy",
+            str(source),
+        ],
+        stop,
+    )
+    record_original(saved, source)
+
+    gif = convert(saved, dict(request(), source_mode="original"), stop)
+    assert (gif["width_px"], gif["height_px"]) == (45, 160)
+    sticker = convert(saved, dict(request("sticker"), source_mode="original"), stop)
+    with Image.open(sticker["path"]) as image:
+        alpha = image.convert("RGBA").getchannel("A")
+        assert alpha.getbbox() == (184, 0, 328, 512)
+
+
+def test_sticker_rejects_oversize_at_requested_quality(saved: Path) -> None:
+    source = saved / "noisy.mp4"
+    run_command(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-filter_threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=512x512:rate=15:duration=1,noise=alls=70:allf=t+u",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "0",
+            str(source),
+        ],
+        threading.Event(),
+    )
+    record_original(saved, source)
+    with pytest.raises(ValueError, match=r"quality 90 or higher.*shorter range"):
+        convert(
+            saved,
+            dict(request("sticker"), source_mode="original", quality_floor=90),
+            threading.Event(),
+        )
+    assert not (saved / "stickers/clip_0001.webp").exists()
