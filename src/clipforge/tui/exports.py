@@ -16,9 +16,11 @@ from textual.widgets import Button, Input, Label, RichLog, SelectionList, Static
 
 from clipforge.core.errors import ClipForgeError
 from clipforge.encoding.exports import (
+    GIF_DEFAULT_MAX_MIB,
     GIF_WIDTH,
     STICKER_QUALITY_FLOOR,
     export_batch,
+    gif_size_limit,
     load_clips,
     read_results,
     result_text,
@@ -74,6 +76,9 @@ class ClipExports(ModalScreen[None]):
                 with Vertical():
                     yield Label("GIF max width (64-1920)")
                     yield Input(str(GIF_WIDTH), id="export-width", type="integer")
+                with Vertical():
+                    yield Label("GIF max MiB (0=HQ)")
+                    yield Input(str(GIF_DEFAULT_MAX_MIB), id="export-gif-mib", type="integer")
                 with Vertical():
                     yield Label("Sticker quality floor (1-90)")
                     yield Input(str(STICKER_QUALITY_FLOOR), id="export-floor", type="integer")
@@ -137,8 +142,11 @@ class ClipExports(ModalScreen[None]):
         start = float(self.query_one("#export-start", Input).value)
         raw_end = self.query_one("#export-end", Input).value.strip()
         width = GIF_WIDTH
+        gif_max_mib = GIF_DEFAULT_MAX_MIB
         if self.mode != "sticker":
             width = int(self.query_one("#export-width", Input).value)
+            gif_max_mib = int(self.query_one("#export-gif-mib", Input).value)
+            gif_size_limit(gif_max_mib)
         if not 64 <= width <= 1920:
             raise ValueError("GIF width must be 64-1920")
         floor = STICKER_QUALITY_FLOOR
@@ -170,7 +178,11 @@ class ClipExports(ModalScreen[None]):
                             if self.source_mode == "original"
                             else {}
                         ),
-                        **({"quality_floor": floor} if kind == "sticker" else {}),
+                        **(
+                            {"quality_floor": floor}
+                            if kind == "sticker"
+                            else {"gif_max_mib": gif_max_mib}
+                        ),
                     )
                 )
         return result
@@ -188,6 +200,11 @@ class ClipExports(ModalScreen[None]):
         ranges = [
             f"#{r['index']} {r['kind']} {r['start']} to {r['end']}s · "
             f"{r.get('policy', 'keep')} · "
+            + (
+                f"Max {r.get('gif_max_mib', GIF_DEFAULT_MAX_MIB) or 256} MiB · "
+                if r["kind"] == "gif"
+                else ""
+            )
             + (
                 f"Original (HQ) · {self.original_path}"
                 if r.get("source_mode") == "original"
