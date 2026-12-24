@@ -28,6 +28,8 @@ from clipforge.utils.paths import open_regular_file
 from clipforge.utils.subprocesses import CommandStopped, run_bounded
 
 GIF_WIDTH = 960
+GIF_DEFAULT_MAX_MIB = 8
+GIF_MIN_ADAPTIVE_WIDTH = 320
 STICKER_QUALITY_FLOOR = 60
 STICKER_MAX_BYTES = 512_000
 GIF_MAX_BYTES = 256 * 1024 * 1024
@@ -167,6 +169,13 @@ def validate_animation(
     }
 
 
+def gif_size_limit(value: Any) -> int:
+    """Convert a requested GIF limit in MiB to bytes; zero keeps the safety cap."""
+    if type(value) is not int or not 0 <= value <= GIF_MAX_BYTES // (1024 * 1024):
+        raise ValueError("GIF maximum size must be 0-256 MiB (0 = HQ).")
+    return value * 1024 * 1024 if value else GIF_MAX_BYTES
+
+
 def read_results(folder: Path) -> dict[str, Any]:
     path = folder / "exports.json"
     try:
@@ -186,6 +195,8 @@ def read_results(folder: Path) -> dict[str, Any]:
                 raise ValueError("mismatched identity")
             start, end = float(record["start"]), float(record["end"])
             validate_range(end, start, end, kind)
+            if kind == "gif" and "gif_max_mib" in record:
+                gif_size_limit(record["gif_max_mib"])
             if record.get("source_mode", "saved") not in {"saved", "original"}:
                 raise ValueError("invalid source mode")
             if record.get("state") not in {"pending", "stopped", "failed", "complete"}:
@@ -227,6 +238,7 @@ def export_batch(
                     "source_mode",
                     "source_path",
                     "quality_floor",
+                    "gif_max_mib",
                 )
                 if field in request
             }
@@ -239,7 +251,7 @@ def export_batch(
                 if stop.is_set():
                     raise ExportStopped()
                 report(f"Converting clip {request['index']} to {request['kind']}…")
-                record.update(convert(folder, request, stop))
+                record.update(convert(folder, request, stop, report=report))
                 record["state"] = "complete"
             except ExportStopped:
                 record.update(state="stopped", error="Stopped; retry when ready")
@@ -270,6 +282,8 @@ def result_text(record: dict[str, Any]) -> str:
         details.append(f"{record['width_px']}x{record['height_px']}")
     if "fps" in record:
         details.append(f"{record['fps']:.2f} FPS")
+    if record["kind"] == "gif" and record.get("gif_max_mib"):
+        details.append(f"Max {record['gif_max_mib']} MiB")
     if not record.get("kept"):
         details.append("Original (HQ)" if record.get("source_mode") == "original" else "Saved clip")
         if "quality" in record:
@@ -279,7 +293,13 @@ def result_text(record: dict[str, Any]) -> str:
     return " · ".join([title, status, path.name, *details]) + f"\n{path}"
 
 
-def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
+def convert(
+    folder: Path,
+    request: dict[str, Any],
+    stop: threading.Event,
+    *,
+    report: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     if stop.is_set():
         raise ExportStopped()
     folder = folder.resolve()
@@ -307,6 +327,8 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
     width = request.get("width", GIF_WIDTH)
     if type(width) is not int or not 64 <= width <= 1920:
         raise ValueError("GIF width must be between 64 and 1920")
+    gif_max_mib = request.get("gif_max_mib", GIF_DEFAULT_MAX_MIB) if kind == "gif" else 0
+    gif_limit = gif_size_limit(gif_max_mib)
     floor = request.get("quality_floor", STICKER_QUALITY_FLOOR)
     if kind == "sticker" and (type(floor) is not int or not 1 <= floor <= 90):
         raise ValueError("Sticker quality floor must be between 1 and 90")
@@ -323,7 +345,15 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
     if target.exists() and policy != "copy" and not target.is_file():
         raise ValueError("Existing export must be a regular file")
     if target.exists() and policy == "keep":
-        return {"path": str(target), "kept": True, **validate_animation(target, kind, None, stop)}
+        details = validate_animation(target, kind, None, stop)
+        if kind == "gif" and details["size_bytes"] > gif_limit:
+            raise ValueError("Existing GIF exceeds the selected limit. Choose Copy or Replace.")
+        return {
+            "path": str(target),
+            "kept": True,
+            **({"gif_max_mib": gif_max_mib} if kind == "gif" else {}),
+            **details,
+        }
     if policy == "copy":
         number = 1
         base = target
@@ -365,17 +395,22 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
         str(source),
     ]
     attempt_settings = (
-        [(15, 90), (12, 85), (10, 80), (8, 75), (8, floor)] if kind == "sticker" else [(20, 0)]
+        [(15, 90), (12, 85), (10, 80), (8, 75), (8, floor)]
+        if kind == "sticker"
+        else [(fps, 0) for fps in ((20, 15, 12, 10, 8, 6) if gif_max_mib else (20,))]
     )
-    attempts = dict.fromkeys(
+    attempts = [
         (int(seconds * min(fps, source_fps or fps)), max(quality, floor) if quality else 0)
         for fps, quality in attempt_settings
-    )
-    if next(iter(attempts))[0] < 2:
+    ]
+    if kind == "sticker":
+        attempts = list(dict.fromkeys(attempts))
+    if attempts[0][0] < 2:
         raise ValueError("Choose a longer range containing at least two frames.")
     with tempfile.TemporaryDirectory(prefix=".export-", dir=directory) as temp:
         candidate = Path(temp) / target.name
-        for frames, quality in attempts:
+        gif_width = width
+        for attempt, (frames, quality) in enumerate(attempts):
             if frames < 2:
                 continue
             fps = Fraction(frames) / seconds
@@ -386,7 +421,12 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
             sar = "if(gt(sar,0),sar,1)"
             dar = f"(iw*{sar}/ih)"
             if kind == "gif":
-                limit = f"min({width},{GIF_MAX_HEIGHT}*{dar})"
+                if report is not None:
+                    report(
+                        f"GIF attempt {attempt + 1}/{len(attempts)}: "
+                        f"up to {gif_width}px, {float(fps):.2f} FPS"
+                    )
+                limit = f"min({gif_width},{GIF_MAX_HEIGHT}*{dar})"
                 dims = f"w='max(1,trunc(min({limit},min(iw,iw*{sar}))))':h='max(1,round(ow/{dar}))'"
             else:
                 dims = f"w='max(1,round(512*min(1,{dar})))':h='max(1,round(512/max(1,{dar})))'"
@@ -467,9 +507,27 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
                     str(quality),
                 ]
             run_command([*encode_args, *encode, "-threads", "1", str(candidate)], stop)
-            if kind == "sticker" and candidate.stat().st_size > STICKER_MAX_BYTES:
+            size = candidate.stat().st_size
+            if kind == "sticker" and size > STICKER_MAX_BYTES:
+                continue
+            if kind == "gif" and size > gif_limit:
+                if not gif_max_mib or attempt + 1 >= len(attempts):
+                    break
+                next_frames = attempts[attempt + 1][0]
+                if next_frames < 2:
+                    break
+                # The generated header gives the actual width (source may be smaller).
+                with Image.open(candidate, formats=["GIF"]) as generated:
+                    actual_width = generated.width
+                min_width = min(actual_width, GIF_MIN_ADAPTIVE_WIDTH)
+                ratio = 0.90 * gif_limit / size * frames / next_frames
+                gif_width = max(min_width, min(actual_width, int(actual_width * math.sqrt(ratio))))
+                if report is not None:
+                    report(f"GIF {size:,} bytes exceeds target; optimizing next attempt.")
                 continue
             details = validate_animation(candidate, kind, float(seconds), stop)
+            if kind == "gif" and details["size_bytes"] > gif_limit:
+                raise ValueError("Validated GIF exceeds selected size limit.")
             if source_version(source) != checked_source:
                 raise ValueError("Source changed during export. Review the export again.")
             if stop.is_set():
@@ -478,9 +536,18 @@ def convert(folder: Path, request: dict[str, Any], stop: threading.Event) -> dic
             return {
                 "path": str(target),
                 "source_mode": source_mode,
-                **({"quality": quality} if kind == "sticker" else {"optimized_palette": True}),
+                **(
+                    {"quality": quality}
+                    if kind == "sticker"
+                    else {"optimized_palette": True, "gif_max_mib": gif_max_mib}
+                ),
                 **details,
             }
+    if kind == "gif":
+        raise ValueError(
+            f"Cannot fit GIF into {gif_limit // (1024 * 1024)} MiB "
+            "at the balanced settings. Choose a shorter range or higher size limit."
+        )
     raise ValueError(
         f"Cannot fit sticker into 500 KB at quality {floor} or higher. Choose a shorter range."
     )
