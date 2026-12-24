@@ -12,6 +12,7 @@ from textual.widgets import Input, RichLog, SelectionList, Static
 from clipforge.encoding.exports import (
     convert,
     export_batch,
+    gif_size_limit,
     load_clips,
     read_results,
     run_command,
@@ -130,12 +131,15 @@ def test_changed_clip_and_failed_replacement(saved: Path) -> None:
 def test_stop_preserves_retry_queue(saved: Path) -> None:
     stop = threading.Event()
     stop.set()
-    export_batch(saved, [request(), request("sticker")], stop, lambda _: None)
+    export_batch(saved, [dict(request(), gif_max_mib=2), request("sticker")], stop, lambda _: None)
     records = read_results(saved)
     assert records["1:gif"]["state"] == "stopped"
+    assert records["1:gif"]["gif_max_mib"] == 2
     assert records["1:sticker"]["state"] == "pending"
     export_batch(saved, list(records.values()), threading.Event(), lambda _: None)
-    assert all(r["state"] == "complete" for r in read_results(saved).values())
+    results = read_results(saved)
+    assert all(r["state"] == "complete" for r in results.values())
+    assert results["1:gif"]["gif_max_mib"] == 2
 
 
 @pytest.mark.parametrize(
@@ -185,6 +189,13 @@ def test_tui_controls(saved: Path) -> None:
             await pilot.pause(0.25)
             await pilot.click("#export-policy")
             screen.query_one("#export-floor", Input).value = "90"
+            gif_limit = screen.query_one("#export-gif-mib", Input)
+            assert gif_limit.value == "8"
+            gif_limit.scroll_visible(animate=False, immediate=True)
+            await pilot.pause()
+            assert await pilot.click("#export-gif-mib")
+            await pilot.press("end", "backspace", "4")
+            assert gif_limit.value == "4"
             screen.query_one("#export-run").scroll_visible(animate=False, immediate=True)
             await pilot.pause()
             await pilot.click("#export-run")
@@ -198,8 +209,12 @@ def test_tui_controls(saved: Path) -> None:
             assert all(r["source_mode"] == "original" for r in records.values())
             assert Path(records["1:gif"]["path"]).name == "clip_0001_1.gif"
             assert records["1:sticker"]["quality"] == 90
+            assert records["1:gif"]["gif_max_mib"] == 4
+            assert "gif_max_mib" not in records["1:sticker"]
+            assert records["1:sticker"]["size_bytes"] <= 512_000
             log = "\n".join(line.text for line in screen.query_one(RichLog).lines)
             assert "Original (HQ)" in log
+            assert "GIF attempt 1/" in log
             assert "15.00 FPS" in log
             await pilot.press("escape")
 
@@ -434,3 +449,74 @@ def test_sticker_rejects_oversize_at_requested_quality(saved: Path) -> None:
             threading.Event(),
         )
     assert not (saved / "stickers/clip_0001.webp").exists()
+
+
+def test_gif_size_limit_validation() -> None:
+    assert gif_size_limit(8) == 8 * 1024 * 1024
+    assert gif_size_limit(0) == 256 * 1024 * 1024
+    for invalid in (-1, 257, "8", True, 8.5):
+        with pytest.raises(ValueError, match="size"):
+            gif_size_limit(invalid)
+
+
+def test_gif_balanced_retry_keeps_duration_and_original(tmp_path: Path) -> None:
+    make_saved(tmp_path, "160x90", 2)
+    source = tmp_path / "motion source.mp4"
+    run_command(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=960x540:rate=30,noise=alls=8:allf=t+u",
+            "-t",
+            "2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "2",
+            str(source),
+        ],
+        threading.Event(),
+    )
+    clip = tmp_path / "clip_0001.webm"
+    write_manifest(
+        tmp_path,
+        1,
+        [
+            dict(
+                index=1,
+                state="COMPLETED",
+                start_us=0,
+                duration_us=2_000_000,
+                path=str(clip),
+                sha256=sha256_file(clip),
+            )
+        ],
+        input_path=str(source),
+        config_snapshot={"input_fingerprint": fingerprint(source)},
+    )
+    req = dict(request(), width=960, end=2, source_mode="original", source_path=str(source))
+    big = convert(tmp_path, dict(req, gif_max_mib=0), threading.Event())
+    assert big["size_bytes"] > 1024 * 1024
+    old_hash = sha256_file(Path(big["path"]))
+    with pytest.raises(ValueError, match="Choose Copy or Replace"):
+        convert(tmp_path, dict(req, gif_max_mib=1, policy="keep"), threading.Event())
+    messages: list[str] = []
+    result = convert(
+        tmp_path,
+        dict(req, gif_max_mib=1, policy="copy"),
+        threading.Event(),
+        report=messages.append,
+    )
+    assert result["size_bytes"] <= 1024 * 1024
+    assert result["duration"] == 2
+    assert result["gif_max_mib"] == 1
+    assert result["width_px"] <= 960 and result["fps"] <= 20
+    assert any("optimizing next attempt" in m for m in messages)
+    assert sha256_file(Path(big["path"])) == old_hash
+    assert sha256_file(clip) == load_clips(tmp_path)[0]["sha256"]
