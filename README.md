@@ -454,7 +454,7 @@ replace, or copy for existing files. **Stop** (or Ctrl+X) preserves completed
 exports; **Retry unsuccessful** uses the saved `exports.json` queue, including
 after reopening the job. Original videos and split counts are unchanged.
 
-GIF defaults to a maximum width of 960px and up to 20 FPS. Sticker export requires
+GIF defaults to a maximum width of 960px, up to 20 FPS and an 8 MiB balanced size limit. If it exceeds the limit, ClipForge retries with lower FPS and adaptive resolution while preserving the selected duration. Change **GIF max MiB** (0 = HQ with 256 MiB safety cap) to choose a different limit. A successful balanced GIF never exceeds the selected cap; if the available quality settings cannot fit it, choose a shorter range or higher limit. To regenerate an existing large GIF, choose Copy or Replace. Sticker export requires
 FFmpeg's `libwebp_anim` encoder and starts at WebP quality 90. If an export cannot
 fit the 512,000-byte limit at the configured quality floor, select a shorter range.
 Use a compatible animated sticker pack importer on your phone.
